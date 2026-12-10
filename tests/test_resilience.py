@@ -153,8 +153,14 @@ async def test_stale_pending_orders_expire_and_release_stock() -> None:
 async def test_agent_trace_records_each_adk_step() -> None:
     engine, _ = build_simulation(Settings())
     authors = [s.author for s in (await engine.submit(req())).agent_trace]
-    for name in ("weather_hazard_agent", "fleet_agent", "inventory_agent", "routing_agent"):
-        assert name in authors
+    assert set(authors[:3]) == {"weather_hazard_agent", "fleet_agent", "inventory_agent"}  # parallel
+    assert authors[3:] == [
+        "gather_join",
+        "plan_allocation",
+        "routing_agent",
+        "commit_orders",
+        "dispatch_coordinator",
+    ]
 
 
 # --- HTTP ----------------------------------------------------------------------------------------

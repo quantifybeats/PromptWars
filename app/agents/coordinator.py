@@ -227,7 +227,9 @@ async def run_dispatch(deps: SwarmDeps, request: ReliefRequest) -> DispatchResul
         output = getattr(event, "output", None)
         if output is not None and event.author:
             text = output if isinstance(output, str) else json.dumps(output, default=str, sort_keys=True)
-            trace.append(AgentStep(author=event.author[:64], output=text[:200]))
+            node = event.node_info.path if event.node_info and event.node_info.path else event.author
+            step = str(node).rsplit("/", 1)[-1].split("@", 1)[0]  # "a/b/plan_allocation@1" -> name
+            trace.append(AgentStep(author=step[:64], output=text[:200]))
         if event.author == "dispatch_coordinator" and event.content and event.content.parts:
             reply = "".join(p.text or "" for p in event.content.parts)
     try:
