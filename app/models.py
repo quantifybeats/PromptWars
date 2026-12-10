@@ -156,6 +156,8 @@ class RoutePlan(_Frozen):
     duration_min: Annotated[float, Field(ge=0)]
     strategy: RoutingStrategy
     hazard_clearance_km: Annotated[float, Field(ge=0)] | None = None
+    stop_indices: tuple[Annotated[int, Field(ge=0)], ...] = ()
+    """Index into ``path`` at which each planned stop (pickup/delivery) is reached."""
 
 
 class RouteCandidate(_Frozen):

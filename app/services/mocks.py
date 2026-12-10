@@ -22,7 +22,7 @@ from app.models import (
     Vehicle,
     WeatherSample,
 )
-from app.services.protocols import RoutingUnavailableError, StockConflictError
+from app.services.protocols import ConflictError, RoutingUnavailableError
 from app.tools.geo import haversine_km, line_of, path_length_km
 
 DEFAULT_STORM_FROM = LatLng(lat=19.45, lng=86.55)
@@ -177,13 +177,19 @@ class InMemoryRepository:
             list(self._hazards),
         )
 
+    async def list_depots(self) -> list[Depot]:
+        return list(self._depots.values())
+
+    async def list_vehicles(self) -> list[Vehicle]:
+        return list(self._vehicles.values())
+
     async def reserve_stock(self, order_id: str, depot_id: str, items: dict[SupplyItem, int]) -> bool:
         async with self._lock:
             if order_id in self._reservations:
                 return False
             depot = self._depots[depot_id]
             if any(depot.stock.get(i, 0) < q for i, q in items.items()):
-                raise StockConflictError(f"insufficient stock at {depot_id}")
+                raise ConflictError(f"insufficient stock at {depot_id}")
             stock = {i: depot.stock.get(i, 0) - items.get(i, 0) for i in depot.stock}
             self._depots[depot_id] = depot.model_copy(update={"stock": stock})
             self._reservations[order_id] = (depot_id, dict(items), False)
@@ -219,7 +225,7 @@ class InMemoryRepository:
             last = self._audit[-1] if self._audit else None
             expected_seq = 0 if last is None else last.seq + 1
             if event.seq != expected_seq or (last is not None and event.prev_hash != last.hash):
-                raise StockConflictError("audit chain conflict")
+                raise ConflictError("audit chain conflict")
             self._audit.append(event)
 
     async def last_audit(self) -> AuditEvent | None:

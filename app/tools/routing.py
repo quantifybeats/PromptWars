@@ -129,3 +129,69 @@ async def plan_safe_route(
         reason=f"{choice.strategy.value}: {choice.reason}; {len(safe)}/{len(candidates)} candidate(s) safe",
         candidates_considered=len(candidates),
     )
+
+
+async def plan_multi_leg(
+    start: LatLng,
+    stops: list[LatLng] | tuple[LatLng, ...],
+    *,
+    index: HazardIndex,
+    provider: RouteProvider,
+    limits: RoutingLimits,
+    plan_id: str,
+) -> RouteDecision:
+    """Apply the safe-routing rule to each leg ``start -> stop1 -> stop2 ...`` and join them.
+
+    One unsafe leg makes the whole vehicle route ``NO_SAFE_ROUTE`` (a truck cannot skip a stop).
+    """
+    path: list[LatLng] = [start]
+    stop_indices: list[int] = []
+    distance = duration = 0.0
+    clearances: list[float] = []
+    strategies: set[RoutingStrategy] = set()
+    considered = 0
+    prev = start
+    for n, stop in enumerate(stops):
+        if stop == prev:  # zero-length leg (e.g. truck already at the depot)
+            stop_indices.append(len(path) - 1)
+            continue
+        leg = await plan_safe_route(
+            prev, stop, index=index, provider=provider, limits=limits, plan_id=f"{plan_id}-{n}"
+        )
+        considered += leg.candidates_considered
+        if leg.status is RouteStatus.NO_SAFE_ROUTE or leg.route is None:
+            return RouteDecision(
+                status=RouteStatus.NO_SAFE_ROUTE,
+                reason=f"leg {n + 1}/{len(stops)}: {leg.reason}"[:300],
+                candidates_considered=considered,
+            )
+        path.extend(leg.route.path[1:])
+        stop_indices.append(len(path) - 1)
+        distance += leg.route.distance_km
+        duration += leg.route.duration_min
+        strategies.add(leg.route.strategy)
+        if leg.route.hazard_clearance_km is not None:
+            clearances.append(leg.route.hazard_clearance_km)
+        prev = stop
+    if len(path) < 2:
+        path.append(start)
+    strategy = (
+        RoutingStrategy.ALTERNATIVES
+        if RoutingStrategy.ALTERNATIVES in strategies
+        else RoutingStrategy.AVOID_POLYGONS
+    )
+    plan = RoutePlan(
+        id=plan_id,
+        path=tuple(path),
+        distance_km=round(distance, 3),
+        duration_min=round(duration, 2),
+        strategy=strategy,
+        hazard_clearance_km=min(clearances) if clearances else None,
+        stop_indices=tuple(stop_indices),
+    )
+    return RouteDecision(
+        status=RouteStatus.OK,
+        route=plan,
+        reason=f"{len(stops)} stop(s) routed safely",
+        candidates_considered=considered,
+    )

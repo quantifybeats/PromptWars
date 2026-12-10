@@ -8,6 +8,7 @@ from threading import Lock
 
 
 class Outcome(StrEnum):
+    OK = "ok"
     HIT = "hit"
     MISS = "miss"
     ERROR = "error"

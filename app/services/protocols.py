@@ -50,8 +50,8 @@ class RoutingUnavailableError(RuntimeError):
     """The routing provider could not answer (quota, 5xx, timeout, no route)."""
 
 
-class StockConflictError(RuntimeError):
-    """Stock changed underneath a reservation (insufficient quantity)."""
+class ConflictError(RuntimeError):
+    """A write lost a race or violated an invariant (insufficient stock, audit chain head moved)."""
 
 
 @runtime_checkable
@@ -61,6 +61,10 @@ class Repository(Protocol):
     ) -> tuple[list[Depot], list[Vehicle], list[DispatchOrder], list[HazardZone]]:
         """Single batched read of everything the UI and planner need."""
         ...
+
+    async def list_depots(self) -> list[Depot]: ...
+
+    async def list_vehicles(self) -> list[Vehicle]: ...
 
     async def reserve_stock(self, order_id: str, depot_id: str, items: dict[SupplyItem, int]) -> bool:
         """Atomically decrement stock. Idempotent by ``order_id``: returns False if already reserved."""

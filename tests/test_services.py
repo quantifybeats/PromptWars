@@ -13,7 +13,7 @@ from app.services.cache import TTLCache
 from app.services.clock import ManualClock, SystemClock
 from app.services.metrics import Metrics, Outcome
 from app.services.mocks import InMemoryRepository, SimRouteProvider, SimWeatherProvider
-from app.services.protocols import Repository, RoutingUnavailableError, StockConflictError
+from app.services.protocols import ConflictError, Repository, RoutingUnavailableError
 from app.services.ratelimit import KeyedRateLimiter, TokenBucket
 from app.services.seed import seed_depots, seed_vehicles
 from app.tools.audit import build_event
@@ -179,7 +179,7 @@ async def test_repository_reserve_is_atomic_and_idempotent() -> None:
     assert not await repo.reserve_stock("o1", "D-BBSR", items)  # replay: no double decrement
     depots, *_ = await repo.load_state()
     assert next(d for d in depots if d.id == "D-BBSR").stock[SupplyItem.WATER] == 1100
-    with pytest.raises(StockConflictError):
+    with pytest.raises(ConflictError):
         await repo.reserve_stock("o2", "D-BBSR", {SupplyItem.WATER: 10_000})
     await repo.release_stock("o1")
     await repo.release_stock("o1")  # second release is a no-op
@@ -193,7 +193,7 @@ async def test_repository_audit_rejects_broken_chain() -> None:
         None, timestamp=T0, actor="a", action="x", entity_id="e", inputs={}, outcome="o", reason=""
     )
     await repo.append_audit(ev0)
-    with pytest.raises(StockConflictError):
+    with pytest.raises(ConflictError):
         await repo.append_audit(ev0)  # same seq again
     assert await repo.last_audit() == ev0
     assert await repo.list_audit(10) == [ev0]
