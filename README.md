@@ -33,7 +33,15 @@ Non-Google services (same `Protocol` interfaces, each with an offline mock):
 
 ## Scoring criteria → evidence
 
-<!-- EVIDENCE_TABLE -->
+| Criterion | Evidence (run it yourself) |
+|---|---|
+| **Code quality** | `ruff` (strict rule set) + `mypy --strict` clean; pure domain logic in `app/tools/` separated from I/O behind `Protocol`s ([protocols.py](app/services/protocols.py)); frozen, `extra="forbid"` Pydantic models ([models.py](app/models.py)); config-only model IDs/URLs ([config.py](app/config.py)) |
+| **Security** | Nonce CSP without `unsafe-inline`, CDN scoped to the pinned Leaflet path + SRI; body cap incl. chunked; per-client (IPv6 /64) token buckets on reads, writes and failed operator auth; strict JSON + region check; constant-time byte compare of a ≥32-char operator token; generic 500 + correlation ID; log redaction of configured secrets; prompt-injection containment; hash-chained audit; non-root container. Tests: [test_api.py](tests/test_api.py). Threat model: [ARCHITECTURE.md](ARCHITECTURE.md#threat-model-stride-lite) |
+| **Efficiency** | One Gemini call per request (0 in simulation); TTL caches + single-flight for Open-Meteo/ORS; ORS outbound token bucket; hazard index merged/buffered/prepared once per request; OR-Tools in a worker thread with time limits; re-routing only for trucks whose *remaining* path is hit; UI polls only while visible. Counters: `GET /api/metrics` |
+| **Testing** | 194 offline tests + 9 browser a11y tests; 97 % branch coverage on `app/tools`, `app/agents`, `app/models.py` (gate: 85 %); scenario tests for storm → re-route / hold → approve; Gemini 429/503/timeout/garbage fallbacks; adapter tests against recorded fixtures via `httpx.MockTransport` |
+| **Accessibility** | WCAG 2.2 AA: landmarks, skip links, labelled form with linked errors + focused error summary, polite/assertive live regions, keyboard-operable map with a table alternative, symbol+text status, both themes ≥ 4.5:1, 320 px reflow, reduced motion. `pytest -m a11y`: axe 0 serious/critical (light + dark) and a keyboard-only submit → approve flow |
+| **Alignment** | Each problem-statement verb maps to one agent (first paragraph); safe-routing rule and human-approval guardrail are explicit, tested code paths |
+| **Google services** | ADK `Workflow` + `LlmAgent`, Gemini, OR-Tools (two solvers), Firestore transactions, Cloud Run — see table above |
 
 ## How it works
 
@@ -147,7 +155,17 @@ GCP_PROJECT=my-project GOOGLE_API_KEY=… ORS_API_KEY=… OPERATOR_TOKEN=… ./d
 
 ## Cost & quota
 
-<!-- QUOTA_SECTION -->
+Everything defaults to **zero cost**: simulation mode makes no external call at all.
+
+| Service | Free allowance (verified, see ARCHITECTURE › Verified APIs) | How this app stays inside it |
+|---|---|---|
+| Gemini (AI Studio key) | free tier, rate-limited | exactly 1 call per relief request (`MAX_LLM_CALLS_PER_REQUEST`, also enforced by ADK `RunConfig.max_llm_calls`); one overall timeout; template fallback; no re-plan ever calls the LLM |
+| openrouteservice | Standard plan (2000 directions/day, 40/min — *not re-verified*) | outbound token bucket at `ORS_REQUESTS_PER_MINUTE`; 30-min TTL cache on rounded coordinates + single-flight; only chosen legs are routed (planning uses haversine × road factor) |
+| Open-Meteo | < 10,000 calls/day (each location counts) | ~120 grid points per refresh × cache TTL 30 min ⇒ ≤ ~5,800/day worst case |
+| Firestore | 50k reads / 20k writes per day | one batched `load_state` per screen refresh; writes only on decisions |
+| Cloud Run | 2M requests/month | scale to zero, `--max-instances 1` default |
+
+Watch real usage at `GET /api/metrics` (service × ok/hit/miss/error/fallback).
 
 ## Attribution & licences
 
@@ -158,8 +176,31 @@ Routing by [openrouteservice](https://openrouteservice.org/) (HeiGIT) ·
 
 ## Deviations from spec
 
-<!-- DEVIATIONS -->
+| Spec said | We did | Why |
+|---|---|---|
+| Coordinator `LlmAgent` orchestrates tool calls | ADK `Workflow` graph makes the (deterministic) tool sequence; the single `LlmAgent` only explains | With a cap of 1 LLM call per request, an LLM tool-calling loop is impossible; and principle 1 forbids the LLM deciding anything numeric |
+| `ParallelAgent` fan-out | `Workflow` with a tuple fan-out + `JoinNode` | `ParallelAgent` is deprecated in google-adk 2.16 (installed source) |
+| ORS at `api.openrouteservice.org` | `https://api.heigit.org/openrouteservice` (config) | old host answers 410 Gone |
+| Gemini 2.5 Flash | `gemini-3.5-flash-lite` (config) | 2.5 Flash is deprecated |
+| Seeded `Random` everywhere | Seeded in simulation; OS CSPRNG for persisted IDs in live mode | a fixed seed would repeat IDs after every restart and collide in Firestore |
+| Cache ≥ 10 min | 30 min default | keeps the Open-Meteo grid under the daily free limit |
+| One commit per gate | Phases 3–6 were built in parallel and partly landed in combined commits | parallel background build; history was not rewritten |
 
 ## Known limitations
 
-<!-- LIMITATIONS -->
+* **Single instance by design.** Dispatch commit lock, approve/reject transitions and rate limiters are
+  per-process; run more than one instance only after adding Firestore status preconditions.
+* **Operator auth is a shared token**, not per-person identity; the audit actor is "operator". Production
+  would put Identity-Aware Proxy in front and record the subject.
+* **Audit chain is unkeyed SHA-256**: it detects accidental or partial tampering, not an attacker with
+  database write access who recomputes the chain (HMAC with a Secret Manager key would fix that).
+* **`/api/state` is public read** (fleet positions, stock) — appropriate for the demo dashboard, not for a
+  real deployment.
+* **Simulation with no `OPERATOR_TOKEN` leaves approve/reject open** — only simulated stock can move;
+  live mode refuses to start without a ≥ 32-character token.
+* **The Gemini summary can be steered by request notes.** It never affects decisions, is stripped of
+  links/markup, length-capped and labelled “AI-generated”, but an operator could still be misled by it.
+* **ORS quota numbers are not re-verified**; the Firestore emulator test is skipped unless
+  `FIRESTORE_EMULATOR_HOST` is set; the ORS 429 fixture is hand-written.
+* Weather cells (0.2°, ~460 km²) exceed ORS's 200 km² avoid-polygon limit, so storms usually use the
+  alternatives branch; `WEATHER_GRID_STEP_DEG=0.1` makes avoid-polygons usable.

@@ -50,8 +50,8 @@ from app.tools.audit import build_event
 from tests.conftest import T0, rect_hazard
 
 FIXTURES = Path(__file__).parent / "fixtures"
-ORS_KEY = "ors-test-key-0123456789"
-GOOGLE_KEY = "google-test-key-9876543210"
+ORS_KEY = "test-ors-key"  # placeholder test value
+GOOGLE_KEY = "test-google-key"  # placeholder test value
 BBSR = LatLng(lat=20.2961, lng=85.8245)
 CTC = LatLng(lat=20.4625, lng=85.8828)
 
