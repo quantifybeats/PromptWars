@@ -179,7 +179,8 @@ class SecurityMiddleware:
         if self.settings.enable_hsts:
             h.append((b"strict-transport-security", b"max-age=31536000; includeSubDomains"))
         if path.startswith("/static/"):
-            h.append((b"cache-control", b"public, max-age=3600"))
+            # URLs carry a content hash (api.asset_version): a changed file is a new URL.
+            h.append((b"cache-control", b"public, max-age=31536000, immutable"))
         elif path.startswith("/api/") or path == "/":
             h.append((b"cache-control", b"no-store"))
         return h

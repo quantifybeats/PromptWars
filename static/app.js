@@ -1,4 +1,4 @@
-// ReliefSwarm UI entry point (ES module, no framework, no build step).
+// UI entry point (ES module, no build step).
 import { api, errorMessage } from "./api.js";
 import { el, fmtTime, pointInRing, statusText } from "./dom.js";
 import { initForm } from "./form.js";
@@ -29,19 +29,18 @@ function log(text) {
   while (list.children.length > LOG_LIMIT) list.lastElementChild.remove();
 }
 
-/** Set live text in place (no flicker); an identical repeat gets a zero-width space to re-announce. */
+/** Set live text in place; a repeat gets a zero-width space to re-announce. */
 function speak(region, text) {
   region.textContent = text && region.textContent === text ? `${text}\u200B` : text;
 }
 
-/** Polite live region: short summaries of dispatches, approvals and background changes. */
+/** Polite region: short summaries. */
 function announce(text) {
   speak($("live-status"), text);
   log(text);
 }
 
-/** Assertive alert: ONLY new hazards / holds affecting active routes. It stays until dismissed
- * or until every hazard it names has gone. */
+/** Assertive: only hazards/holds on active routes; stays until dismissed or they end. */
 function alertHazard(text, hazardIds = []) {
   speak($("hazard-alert"), text);
   $("hazard-dismiss").hidden = !text;
@@ -126,8 +125,7 @@ function render(s) {
   document.querySelector("main").dataset.state = "loaded";
 }
 
-/** Fetch state, render, announce `lead` (the user's action) + background news. Queued, so an
- * action's refresh never reuses a snapshot taken before the action. */
+/** Fetch, render, announce `lead` + news. Queued: never a snapshot older than the action. */
 let queue = Promise.resolve();
 function refresh({ tick = null, lead = "", ownOrders = new Set() } = {}) {
   queue = queue
@@ -158,7 +156,7 @@ function refresh({ tick = null, lead = "", ownOrders = new Set() } = {}) {
   return queue;
 }
 
-// --- Polling: modest interval, only while the tab is visible and not paused
+// --- Polling: only while visible and not paused
 
 function schedule() {
   clearTimeout(pollTimer);
@@ -175,7 +173,7 @@ document.addEventListener("visibilitychange", () => {
   else clearTimeout(pollTimer);
 });
 
-// Fixed label; the toggle state is carried by aria-pressed (and the "Last updated" line).
+// Fixed label; state is aria-pressed + the "Last updated" line.
 $("pause-btn").addEventListener("click", (e) => {
   paused = !paused;
   e.currentTarget.setAttribute("aria-pressed", String(paused)); // CSS shows a visible "paused" marker
@@ -206,7 +204,7 @@ $("orders-table").addEventListener("click", async (e) => {
   const { action, id } = btn.dataset;
   const cell = btn.closest("td");
   const rowButtons = [...cell.querySelectorAll("button[data-action]")];
-  // While in flight, both decisions for this order are unavailable (and the cell is busy).
+  // In flight: both decisions unavailable, cell busy.
   for (const b of rowButtons) b.setAttribute("aria-disabled", "true");
   cell.setAttribute("aria-busy", "true");
   const working = el("span", { className: "busy" }, "Working\u2026"); // visible busy state
@@ -222,7 +220,7 @@ $("orders-table").addEventListener("click", async (e) => {
     ? `Order ${id} ${action === "approve" ? "approved and dispatched" : "rejected"}.`
     : `Order ${id} not ${action === "approve" ? "approved" : "rejected"}. ${errorMessage(res)}`;
   await refresh({ lead, ownOrders: new Set([id]) });
-  // Only rescue focus if it was lost with the removed cell; never steal it from elsewhere.
+  // Rescue focus only if it was lost with the cell.
   const active = document.activeElement;
   if (active === document.body || (!cell.isConnected && cell.contains(active))) focusOrderRow(id);
 });
@@ -248,7 +246,7 @@ $("tick-btn")?.addEventListener("click", async (e) => {
     return;
   }
   const t = res.data;
-  // Re-routed / held counts go only to the assertive hazard alert (via describeChanges).
+  // Re-routed/held counts go only to the hazard alert.
   await refresh({
     tick: t,
     lead: `Simulation advanced to ${fmtTime(t.now)}: ${count(t.moved)} moved, ${count(t.delivered)} delivered.`,
@@ -268,13 +266,13 @@ const form = initForm({
     const summary = `Request ${result.request?.id ?? ""} planned: ${orders.length} order${
       orders.length === 1 ? "" : "s"
     }, ${pending} awaiting approval.${shortages.length ? ` Short of ${shortages.join(", ")}.` : ""}`;
-    // Rationale may echo user text via the LLM: textContent only, labelled, apart from the table.
+    // LLM text: textContent only, labelled, apart from the table.
     $("rationale-source").textContent =
       result.rationale_source === "llm" ? "AI-generated summary" : "Automatic summary";
     $("rationale-text").textContent = result.rationale || "";
     $("rationale").hidden = false;
     $("form-status-text").textContent = summary;
-    // Render first (inside refresh) so the new Approve buttons exist when the summary is read.
+    // Render first so new Approve buttons exist when the summary is read.
     await refresh({ lead: summary, ownOrders: new Set(orders.map((o) => o.id)) });
   },
 });

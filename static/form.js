@@ -1,5 +1,4 @@
-// Relief request form: client validation mirroring the server model (app/models.py
-// ReliefRequestIn), server 422 errors mapped back onto fields, focusable error summary.
+// Request form: validation mirrors ReliefRequestIn; server 422s map onto fields + summary.
 import { api, errorMessage, newIdempotencyKey } from "./api.js";
 import { el } from "./dom.js";
 
@@ -39,7 +38,7 @@ export function initForm({ announce, log, onDispatched, region }) {
   const COUNT_STEPS = [50, 10, 0]; // screen readers hear the counter only at these points
   let countStep = null;
 
-  /** Remove one field's error state (and its summary entry). Grouped errors clear together. */
+  /** Clear one field's error + summary entry (grouped errors clear together). */
   function clearField(input) {
     const group = input.dataset.errorGroup;
     delete input.dataset.errorGroup;
@@ -66,7 +65,7 @@ export function initForm({ announce, log, onDispatched, region }) {
     if (e.target.getAttribute("aria-invalid") === "true") clearField(e.target);
   });
 
-  // Character counter: visible text always; announced only when crossing 50, 10 and 0 left.
+  // Counter: always visible; announced only at 50, 10 and 0 left.
   notes.addEventListener("input", () => {
     const left = MAX_NOTES - notes.value.length;
     count.textContent = `${left} character${left === 1 ? "" : "s"} remaining`;
@@ -105,7 +104,7 @@ export function initForm({ announce, log, onDispatched, region }) {
     summary.focus();
   }
 
-  // Summary links move focus to the field (fragment navigation alone only scrolls).
+  // Summary links move focus, not just scroll.
   list.addEventListener("click", (e) => {
     const a = e.target.closest("a[href^='#']");
     if (!a) return;
@@ -132,7 +131,7 @@ export function initForm({ announce, log, onDispatched, region }) {
     if (lng === null || !Number.isFinite(lng) || lng < -180 || lng > 180) {
       errors.push({ id: "f-lng", message: "enter a longitude between -180 and 180" });
     }
-    // Mirrors the server's operating-region check (region = [[minLat, minLng], [maxLat, maxLng]]).
+    // Mirrors the server region check: [[minLat, minLng], [maxLat, maxLng]].
     if (region && !errors.length) {
       const [[minLat, minLng], [maxLat, maxLng]] = region;
       if (lat < minLat || lat > maxLat || lng < minLng || lng > maxLng) {
@@ -218,7 +217,7 @@ export function initForm({ announce, log, onDispatched, region }) {
   });
 
   return {
-    /** A map click always sets BOTH fields (explicit user action) and says what it replaced. */
+    /** A map click sets both fields and says what it replaced. */
     setLocation({ lat, lng }) {
       const latIn = $("f-lat");
       const lngIn = $("f-lng");

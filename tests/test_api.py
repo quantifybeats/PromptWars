@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import httpx
 import pytest
 
-from app.api import create_app
+from app.api import asset_version, create_app
 from app.config import Settings
 from app.models import ReliefRequestIn
 from app.security import JsonFormatter, content_security_policy, redact
@@ -194,6 +196,29 @@ async def test_security_headers_match_config(client: httpx.AsyncClient) -> None:
     assert r.headers["cache-control"] == "no-store"
     assert "strict-transport-security" not in r.headers
     assert len(r.headers["x-request-id"]) == 16
+
+
+async def test_static_assets_are_content_versioned_and_immutable(client: httpx.AsyncClient) -> None:
+    page = (await client.get("/")).text
+    base = re.search(r'src="(/static/[0-9a-f]{12})/app\.js"', page)
+    assert base is not None
+    assert f'href="{base[1]}/styles.css"' in page
+    for name in ("app.js", "dom.js"):  # dom.js: a relative module import resolves under the same prefix
+        r = await client.get(f"{base[1]}/{name}")
+        assert r.status_code == 200
+        assert r.headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert (await client.get("/static/000000000000/app.js")).status_code == 404  # stale build
+    assert (await client.get("/static/app.js")).status_code == 404  # unversioned path is gone
+
+
+def test_asset_version_changes_with_any_file(tmp_path: Path) -> None:
+    (tmp_path / "a.js").write_text("x")
+    first = asset_version(tmp_path)
+    assert asset_version(tmp_path) == first  # deterministic
+    (tmp_path / "a.js").write_text("y")
+    assert asset_version(tmp_path) != first
+    (tmp_path / "b.css").write_text("")
+    assert asset_version(tmp_path) != first
 
 
 async def test_csp_nonce_is_unique_per_request(client: httpx.AsyncClient) -> None:

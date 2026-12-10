@@ -1,4 +1,4 @@
-// Thin fetch wrapper for the ReliefSwarm JSON API (same origin only; CSP connect-src 'self').
+// Fetch wrapper for the JSON API (same origin; CSP connect-src 'self').
 
 const TIMEOUT_MS = 20000;
 
@@ -32,14 +32,14 @@ export async function api(path, { method = "GET", body, headers = {} } = {}) {
   }
 }
 
-/** Random idempotency key (crypto.randomUUID needs a secure context; fall back to getRandomValues). */
+/** Idempotency key (randomUUID needs a secure context; else getRandomValues). */
 export function newIdempotencyKey() {
   if (crypto.randomUUID) return crypto.randomUUID();
   const b = crypto.getRandomValues(new Uint8Array(16));
   return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 }
 
-/** Human-readable message for a failed call (no internals leaked; correlation id kept for support). */
+/** Readable error (no internals; keeps the correlation id). */
 export function errorMessage(res) {
   const d = res.data || {};
   switch (res.status) {

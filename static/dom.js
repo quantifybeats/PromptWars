@@ -17,51 +17,43 @@ export function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+// Every status is a word (the coloured dot is decoration): never colour alone.
 const STATUS = {
-  // Icon + text for every status: meaning is never carried by colour alone.
-  DISPATCHED: ["→", "Dispatched", "info"],
-  PENDING_HUMAN_APPROVAL: ["⚠", "Awaiting approval", "warn"],
-  REJECTED: ["✕", "Rejected", "danger"],
-  DELIVERED: ["✓", "Delivered", "ok"],
-  IDLE: ["○", "Idle", "neutral"],
-  EN_ROUTE: ["→", "En route", "info"],
-  HELD: ["‖", "Held", "warn"],
-  MODERATE: ["!", "Moderate", "warn"],
-  SEVERE: ["!!", "Severe", "danger"],
-  EXTREME: ["!!!", "Extreme", "danger"],
+  DISPATCHED: ["Dispatched", "info"],
+  PENDING_HUMAN_APPROVAL: ["Awaiting approval", "warn"],
+  REJECTED: ["Rejected", "danger"],
+  DELIVERED: ["Delivered", "ok"],
+  IDLE: ["Idle", "neutral"],
+  EN_ROUTE: ["En route", "info"],
+  HELD: ["Held", "warn"],
+  MODERATE: ["Moderate", "warn"],
+  SEVERE: ["Severe", "danger"],
+  EXTREME: ["Extreme", "danger"],
 };
 
 export function statusText(code) {
-  return (STATUS[code] || ["", String(code)])[1];
+  return (STATUS[code] || [String(code)])[0];
 }
 
-/** A status badge: decorative icon (aria-hidden) + readable text. */
 export function badge(code) {
-  const [icon, text, tone] = STATUS[code] || ["?", String(code), "neutral"];
-  return el(
-    "span",
-    { className: `badge badge--${tone}` },
-    el("span", { "aria-hidden": "true" }, icon),
-    ` ${text}`,
-  );
+  const [text, tone] = STATUS[code] || [String(code), "neutral"];
+  return el("span", { className: `badge badge--${tone}` }, text);
 }
 
-const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
-const dateTimeFmt = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-});
+/** An identifier (truck, depot, order, hazard) as a mono plate: the page's one signature. */
+export function plate(id) {
+  return el("span", { className: "plate" }, id);
+}
+
+// One 24-hour time format everywhere; the date is added only when it is not today.
+const hm = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+const timeFmt = new Intl.DateTimeFormat(undefined, hm);
+const dateTimeFmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", ...hm });
 
 export function fmtTime(iso) {
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? "" : timeFmt.format(d);
-}
-
-export function fmtDateTime(iso) {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? "" : dateTimeFmt.format(d);
+  if (Number.isNaN(d.getTime())) return "";
+  return (d.toDateString() === new Date().toDateString() ? timeFmt : dateTimeFmt).format(d);
 }
 
 export function fmtLatLng(p) {

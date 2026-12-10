@@ -1,5 +1,5 @@
-// Data tables: the text equivalent of everything on the map. Keyed row updates keep focus.
-import { badge, el, fmtDateTime, fmtItems, fmtLatLng, fmtTime, ringCentre } from "./dom.js";
+// Tables: text equivalent of the map. Keyed row updates keep focus.
+import { badge, el, fmtItems, fmtLatLng, fmtTime, plate, ringCentre } from "./dom.js";
 
 const ORDER_RANK = { PENDING_HUMAN_APPROVAL: 0, DISPATCHED: 1, DELIVERED: 2, REJECTED: 3 };
 const rowCache = new Map(); // tableId -> Map(rowKey -> {sig, tr})
@@ -70,13 +70,16 @@ for (const wrap of document.querySelectorAll(".table-wrap")) resizeWatch.observe
 
 function routeText(r) {
   if (!r) return "No safe route yet";
-  return `${r.distance_km.toFixed(1)} km, about ${Math.round(r.duration_min)} min`;
+  const min = Math.round(r.duration_min);
+  return `${r.distance_km.toFixed(1)} km · ${min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`}`;
 }
+
+const human = (code) => code.charAt(0) + code.slice(1).toLowerCase().replaceAll("_", " ");
 
 function orderRow(o) {
   const actions = el("td", {});
   if (o.status === "PENDING_HUMAN_APPROVAL") {
-    // Accessible names include the order ID ("Approve order ORD-...") and contain the visible label.
+    // Names carry the order id and contain the visible label (2.5.3).
     actions.append(
       el(
         "button",
@@ -86,7 +89,6 @@ function orderRow(o) {
           "aria-label": `Approve order ${o.id}`,
           dataset: { action: "approve", id: o.id, focusKey: `approve:${o.id}` },
         },
-        el("span", { "aria-hidden": "true" }, "✓ "),
         "Approve",
       ),
       " ",
@@ -98,7 +100,6 @@ function orderRow(o) {
           "aria-label": `Reject order ${o.id}`,
           dataset: { action: "reject", id: o.id, focusKey: `reject:${o.id}` },
         },
-        el("span", { "aria-hidden": "true" }, "✕ "),
         "Reject",
       ),
     );
@@ -108,13 +109,13 @@ function orderRow(o) {
   return el(
     "tr",
     {},
-    el("th", { scope: "row", tabindex: "-1", dataset: { orderId: o.id, focusKey: `order:${o.id}` } }, o.id),
+    el("th", { scope: "row", tabindex: "-1", dataset: { orderId: o.id, focusKey: `order:${o.id}` } }, plate(o.id)),
     el("td", {}, badge(o.status)),
     el("td", {}, fmtItems(o.items)),
-    el("td", {}, o.depot_id),
-    el("td", {}, o.vehicle_id || "Unassigned"),
-    el("td", {}, routeText(o.route)),
-    el("td", {}, o.reason),
+    el("td", {}, plate(o.depot_id)),
+    el("td", {}, o.vehicle_id ? plate(o.vehicle_id) : "Unassigned"),
+    el("td", { className: "nowrap" }, routeText(o.route)),
+    el("td", { className: "why" }, o.reason),
     actions,
   );
 }
@@ -132,12 +133,12 @@ export function renderTables(state) {
     el(
       "tr",
       {},
-      el("th", { scope: "row" }, v.id),
+      el("th", { scope: "row" }, plate(v.id)),
       el("td", {}, v.name),
       el("td", {}, badge(v.status)),
       el("td", {}, String(v.capacity_units)),
-      el("td", {}, fmtLatLng(v.location)),
-      el("td", {}, v.route_id || "None"),
+      el("td", { className: "nowrap" }, fmtLatLng(v.location)),
+      el("td", {}, v.route_id ? plate(v.route_id) : "None"),
     ),
   );
 
@@ -145,12 +146,12 @@ export function renderTables(state) {
     el(
       "tr",
       {},
-      el("th", { scope: "row" }, h.id),
+      el("th", { scope: "row" }, plate(h.id)),
       el("td", {}, badge(h.severity)),
       el("td", {}, h.reason),
-      el("td", {}, fmtLatLng(ringCentre(h.ring))),
-      el("td", {}, fmtDateTime(h.starts_at)),
-      el("td", {}, fmtDateTime(h.expires_at)),
+      el("td", { className: "nowrap" }, fmtLatLng(ringCentre(h.ring))),
+      el("td", {}, fmtTime(h.starts_at)),
+      el("td", {}, fmtTime(h.expires_at)),
     ),
   );
 
@@ -158,10 +159,12 @@ export function renderTables(state) {
     el(
       "tr",
       {},
-      el("th", { scope: "row" }, d.id),
+      el("th", { scope: "row" }, plate(d.id)),
       el("td", {}, d.name),
-      ...["WATER", "FOOD", "MEDICAL", "SHELTER"].map((k) => el("td", {}, String(d.stock?.[k] ?? 0))),
-      el("td", {}, fmtLatLng(d.location)),
+      ...["WATER", "FOOD", "MEDICAL", "SHELTER"].map((k) =>
+        el("td", {}, (d.stock?.[k] ?? 0).toLocaleString()),
+      ),
+      el("td", { className: "nowrap" }, fmtLatLng(d.location)),
     ),
   );
 
@@ -175,11 +178,11 @@ function auditRow(a) {
     {},
     el("th", { scope: "row" }, String(a.seq)),
     el("td", {}, el("time", { datetime: a.timestamp }, fmtTime(a.timestamp))),
-    el("td", {}, a.actor),
-    el("td", {}, a.action),
-    el("td", {}, a.entity_id),
-    el("td", {}, a.outcome),
-    el("td", {}, a.reason),
+    el("td", {}, el("code", {}, a.actor)),
+    el("td", {}, human(a.action)),
+    el("td", {}, plate(a.entity_id)),
+    el("td", {}, human(a.outcome)),
+    el("td", { className: "why" }, a.reason),
     el("td", {}, el("code", {}, a.hash.slice(0, 10))),
   );
 }

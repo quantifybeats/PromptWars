@@ -7,12 +7,12 @@
 <meta name="description" content="ReliefSwarm: AI-coordinated disaster relief dispatch with weather hazard avoidance and human approval.">
 <title>ReliefSwarm: disaster relief dispatch</title>
 <link rel="stylesheet" href="{{ leaflet_css_url }}" integrity="{{ leaflet_css_sri }}" crossorigin="anonymous">
-<link rel="stylesheet" href="/static/styles.css">
-{#- Server config for the client: JSON data block (not executed), never inline JS. -#}
+<link rel="stylesheet" href="{{ static_base }}/styles.css">
+{#- Config as JSON data, never inline JS. -#}
 <script type="application/json" id="config" nonce="{{ csp_nonce }}">{{ {"simulationMode": simulation_mode, "regionBounds": region_bounds, "tileUrl": tile_url, "operatorTokenRequired": operator_token_required, "pollMs": 10000} | tojson }}</script>
-{#- Leaflet is optional: if the CDN is unreachable the page still works through the tables. -#}
+{#- Leaflet optional: tables work without it. -#}
 <script src="{{ leaflet_js_url }}" integrity="{{ leaflet_js_sri }}" crossorigin="anonymous" defer nonce="{{ csp_nonce }}"></script>
-<script type="module" src="/static/app.js" nonce="{{ csp_nonce }}"></script>
+<script type="module" src="{{ static_base }}/app.js" nonce="{{ csp_nonce }}"></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to main content</a>
@@ -20,12 +20,12 @@
 <header class="site-header"><div class="wrap header-row">
 <div>
 <h1>ReliefSwarm</h1>
-<p class="tagline">Disaster relief dispatch: AI plans safe routes around weather hazards; people approve anything risky.</p>
+<p class="tagline">Relief supply dispatch that routes trucks around live weather hazards. Large or unsafe orders wait for a person.</p>
 </div>
-{% if simulation_mode %}<p class="badge badge--info"><span aria-hidden="true">&#9881;</span> Simulation mode (synthetic data)</p>{% endif %}
+{% if simulation_mode %}<p class="badge badge--info">Simulation mode: synthetic stock, fleet and weather</p>{% endif %}
 </div></header>
 
-{#- Links target tabindex="-1" elements so sequential focus moves too. -#}
+{#- Targets are tabindex=-1 so focus follows. -#}
 <nav aria-label="Page sections" class="site-nav"><ul class="wrap">
 <li><a href="#request-heading">New request</a></li>
 <li><a href="#activity-heading">Activity</a></li>
@@ -38,7 +38,7 @@
 </ul></nav>
 
 <main id="main" tabindex="-1" class="wrap">
-{#- Assertive region: ONLY hazard alerts that affect active routes; present (empty) from page load. -#}
+{#- Assertive: only hazards hitting active routes; empty from load. -#}
 <div class="alert-box">
 <p id="hazard-alert" class="alert" role="alert" aria-live="assertive" aria-atomic="true"></p>
 <button type="button" class="btn btn--small" id="hazard-dismiss" hidden>Dismiss hazard alert</button>
@@ -53,7 +53,7 @@
 </div>
 
 <form id="request-form" novalidate>
-<p class="hint">All fields are required unless marked optional.</p>
+<p class="hint">All fields are required unless marked optional</p>
 <fieldset>
 <legend>Delivery location</legend>
 <p class="hint" id="loc-hint">Decimal degrees. Operating region: latitude {{ region_bounds[0][0] }} to {{ region_bounds[1][0] }}, longitude {{ region_bounds[0][1] }} to {{ region_bounds[1][1] }}. You can also select a point on the map.</p>
@@ -99,7 +99,7 @@
 <div class="field">
 <label for="f-deadline">Deadline (hours from now)</label>
 <input id="f-deadline" name="deadline_hours" type="number" inputmode="numeric" step="1" min="1" max="72" value="12" required aria-describedby="deadline-hint" autocomplete="off">
-<p class="hint" id="deadline-hint">1 to 72 hours.</p>
+<p class="hint" id="deadline-hint">1 to 72 hours</p>
 <p class="field-error" id="f-deadline-error" hidden></p>
 </div>
 </div>
@@ -158,16 +158,17 @@
 <li><svg class="swatch" aria-hidden="true" width="44" height="14"><line class="sw-moderate" x1="2" y1="7" x2="42" y2="7"/></svg> Moderate hazard: dotted outline</li>
 <li><svg class="swatch" aria-hidden="true" width="44" height="14"><line class="sw-severe" x1="2" y1="7" x2="42" y2="7"/></svg> Severe hazard: dashed outline</li>
 <li><svg class="swatch" aria-hidden="true" width="44" height="14"><line class="sw-extreme" x1="2" y1="7" x2="42" y2="7"/></svg> Extreme hazard: thick dash-dot outline</li>
-<li><svg class="swatch" aria-hidden="true" width="44" height="14"><line class="sw-route" x1="2" y1="7" x2="42" y2="7"/></svg> Active delivery route: solid line</li>
-<li><span class="pin pin--depot" aria-hidden="true">D-ID</span> Depot (labelled with its ID)</li>
-<li><span class="pin pin--vehicle" aria-hidden="true">V-ID</span> Truck (labelled with its ID and status)</li>
-<li><span class="pin pin--dest" aria-hidden="true">ORD</span> Delivery point (labelled with its order ID)</li>
+<li><svg class="swatch" aria-hidden="true" width="44" height="14"><line class="sw-route" x1="2" y1="7" x2="42" y2="7"/></svg> Active delivery route: solid teal line</li>
+<li><span class="pin pin--depot plate" aria-hidden="true">D-BBSR</span> Depot, labelled with its ID</li>
+<li><span class="pin pin--vehicle plate" aria-hidden="true">V-03</span> Truck, labelled with its ID</li>
+<li><span class="pin pin--dest" aria-hidden="true"></span> Delivery point: filled once dispatched</li>
+<li><span class="pin pin--dest held" aria-hidden="true"></span> Delivery point awaiting approval: hollow</li>
 </ul>
 </section>
 
 <section aria-labelledby="data-heading">
 <h2 id="data-heading" tabindex="-1">Operational data</h2>
-<p class="hint">Table view of everything on the map. Status is shown with a symbol and text.</p>
+<p class="hint">Everything on the map, as tables. Each status is written out; the coloured dot only repeats it.</p>
 {% for id, caption, cols in [
   ("orders", "Dispatch orders (awaiting approval first)", ["Order", "Status", "Items", "Depot", "Truck", "Route", "Reason", "Actions"]),
   ("vehicles", "Trucks", ["Truck", "Name", "Status", "Capacity (units)", "Position (lat, lng)", "Route"]),
@@ -185,7 +186,7 @@
 </main>
 
 <footer class="site-footer"><div class="wrap">
-<p>Map, weather and routing credits are shown under the map. Map library: <a href="https://leafletjs.com/">Leaflet</a>. Map data ODbL; weather data CC BY 4.0.</p>
+<p>Credits are under the map. Map library: <a href="https://leafletjs.com/">Leaflet</a>. Map data ODbL; weather data CC BY 4.0.</p>
 <p>AI explains decisions; allocation, routing, hazard checks and approval limits are computed by deterministic, tested code. Every decision is recorded in the audit trail.</p>
 </div></footer>
 </body>

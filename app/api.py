@@ -43,6 +43,21 @@ from app.services.ratelimit import KeyedRateLimiter
 from app.wiring import build_simulation
 
 ROOT = Path(__file__).resolve().parent.parent
+STATIC_DIR = ROOT / "static"
+
+
+def asset_version(directory: Path = STATIC_DIR) -> str:
+    """Content hash of every frontend file, used as the static URL prefix.
+
+    Any edit gives every asset a new URL at once, so browsers can cache them as immutable and
+    never mix old and new ES modules (relative ``./dom.js`` imports resolve inside the prefix).
+    """
+    digest = hashlib.sha256()
+    for path in sorted(p for p in directory.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(directory).as_posix().encode() + b"\0" + path.read_bytes())
+    return digest.hexdigest()[:12]
+
+
 _IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9_\-]{8,64}$")
 OrderId = Annotated[str, PathParam(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")]
 AUDIT_TAIL = 20
@@ -98,7 +113,8 @@ def create_app(
     app.state.engine, app.state.deps = engine, deps
     app.state.settings = settings
     templates = Jinja2Templates(directory=ROOT / "templates")
-    app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+    static_base = f"/static/{asset_version()}"
+    app.mount(static_base, StaticFiles(directory=STATIC_DIR), name="static")
 
     def get_engine(request: Request) -> SwarmEngine:
         eng: SwarmEngine = request.app.state.engine
@@ -150,6 +166,7 @@ def create_app(
             "index.html",
             {
                 "csp_nonce": request.scope["state"]["csp_nonce"],
+                "static_base": static_base,
                 "tile_url": s.map_tile_url,
                 "leaflet_css_url": f"{s.leaflet_cdn_base}/leaflet.css",
                 "leaflet_js_url": f"{s.leaflet_cdn_base}/leaflet.js",
