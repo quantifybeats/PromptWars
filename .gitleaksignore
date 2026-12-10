@@ -1,2 +1,4 @@
 # Fake test key committed in da0b57f (tests/test_api.py); replaced by a runtime-built value since.
 da0b57f69554810a709c3cc4fa3bfb14760ea131:tests/test_api.py:gcp-api-key:18
+# Placeholder ORS test key committed in eaec102 (tests/test_adapters.py); low-entropy value since.
+eaec102e48d08fac9b3231f1ecf805ad6daaf5be:tests/test_adapters.py:generic-api-key:53
