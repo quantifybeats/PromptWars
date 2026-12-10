@@ -6,7 +6,7 @@ Per request it:
 * rate-limits POSTs per client with a token bucket -> 429 (per instance on Cloud Run);
 * adds CSP (nonce; tile host and Leaflet CDN derived from config), Referrer-Policy,
   nosniff, frame-ancestors/X-Frame-Options, Permissions-Policy, COOP, HSTS (opt-in),
-  and cache headers (no-store for the API, cacheable static assets);
+  and cache headers (no-store for pages and the API, immutable hashed assets);
 * writes one structured JSON access-log line (no bodies, no query strings, no keys).
 """
 
@@ -178,10 +178,10 @@ class SecurityMiddleware:
         ]
         if self.settings.enable_hsts:
             h.append((b"strict-transport-security", b"max-age=31536000; includeSubDomains"))
-        if path.startswith("/static/"):
-            # URLs carry a content hash (api.asset_version): a changed file is a new URL.
+        if path.startswith("/assets/"):
+            # Vite names every bundle by its content hash: a changed file is a new URL.
             h.append((b"cache-control", b"public, max-age=31536000, immutable"))
-        elif path.startswith("/api/") or path == "/":
+        elif path.startswith("/api/") or path in ("/", "/console"):
             h.append((b"cache-control", b"no-store"))
         return h
 

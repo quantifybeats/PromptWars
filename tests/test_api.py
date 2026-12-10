@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import AsyncIterator
@@ -10,10 +11,11 @@ from pathlib import Path
 import httpx
 import pytest
 
-from app.api import asset_version, create_app
+from app.api import create_app
 from app.config import Settings
 from app.models import ReliefRequestIn
 from app.security import JsonFormatter, content_security_policy, redact
+from app.web import head_tags
 from app.wiring import build_simulation
 
 VALID = {"location": {"lat": 19.95, "lng": 85.25}, "items": {"WATER": 100}, "priority": "HIGH"}
@@ -198,27 +200,86 @@ async def test_security_headers_match_config(client: httpx.AsyncClient) -> None:
     assert len(r.headers["x-request-id"]) == 16
 
 
-async def test_static_assets_are_content_versioned_and_immutable(client: httpx.AsyncClient) -> None:
-    page = (await client.get("/")).text
-    base = re.search(r'src="(/static/[0-9a-f]{12})/app\.js"', page)
-    assert base is not None
-    assert f'href="{base[1]}/styles.css"' in page
-    for name in ("app.js", "dom.js"):  # dom.js: a relative module import resolves under the same prefix
-        r = await client.get(f"{base[1]}/{name}")
+SHELL = (
+    '<!doctype html><html><head><!--rs:head--><script type="module" src="/assets/{name}-abc123.js">'
+    '</script></head><body><div id="root"></div></body></html>'
+)
+
+
+@pytest.fixture
+def web_dist(tmp_path: Path) -> Path:
+    """A stand-in for Vite's output, so these tests never depend on Node having run."""
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "landing-abc123.js").write_text("export {};")
+    (tmp_path / "index.html").write_text(SHELL.format(name="landing"))
+    (tmp_path / "console.html").write_text(SHELL.format(name="console"))
+    return tmp_path
+
+
+def web_client(web_dist: Path, settings: Settings | None = None) -> httpx.AsyncClient:
+    settings = settings or Settings()
+    engine, deps = build_simulation(settings)
+    app = create_app(settings, engine=engine, deps=deps, web_dist=web_dist)
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
+
+
+def nonce_of(response: httpx.Response) -> str:
+    match = re.search(r"'nonce-([^']+)'", response.headers["content-security-policy"])
+    assert match is not None
+    return match[1]
+
+
+async def test_pages_get_config_and_the_request_nonce(web_dist: Path) -> None:
+    async with web_client(web_dist) as c:
+        landing, console = await c.get("/"), await c.get("/console")
+    for r in (landing, console):
+        assert r.status_code == 200
+        assert r.headers["cache-control"] == "no-store"
+        assert "<!--rs:head-->" not in r.text
+        assert f'id="config" nonce="{nonce_of(r)}"' in r.text
+    config = re.search(r'id="config"[^>]*>([^<]+)</script>', landing.text)
+    assert config is not None
+    assert json.loads(config[1])["autoApproveMaxUnits"] == Settings().auto_approve_max_units
+    # Leaflet (pinned, SRI) only where the map is.
+    assert "leaflet.js" not in landing.text
+    s = Settings()
+    assert f'integrity="{s.leaflet_js_sri}"' in console.text
+    assert f'integrity="{s.leaflet_css_sri}"' in console.text
+    assert f'nonce="{nonce_of(console)}"></script>' in console.text
+
+
+def test_config_block_cannot_close_its_script_element() -> None:
+    hostile = Settings(map_tile_url="https://tile.example/</script><script>alert(1)</script>{z}/{x}/{y}.png")
+    tags = head_tags("landing", hostile, "n0nce")
+    assert "</script><script>" not in tags
+    assert "\\u003c/script>" in tags
+
+
+async def test_hashed_assets_are_immutable(web_dist: Path) -> None:
+    async with web_client(web_dist) as c:
+        r = await c.get("/assets/landing-abc123.js")
         assert r.status_code == 200
         assert r.headers["cache-control"] == "public, max-age=31536000, immutable"
-    assert (await client.get("/static/000000000000/app.js")).status_code == 404  # stale build
-    assert (await client.get("/static/app.js")).status_code == 404  # unversioned path is gone
+        assert (await c.get("/assets/missing.js")).status_code == 404
+        assert (await c.get("/static/app.js")).status_code == 404  # the pre-React path is gone
 
 
-def test_asset_version_changes_with_any_file(tmp_path: Path) -> None:
-    (tmp_path / "a.js").write_text("x")
-    first = asset_version(tmp_path)
-    assert asset_version(tmp_path) == first  # deterministic
-    (tmp_path / "a.js").write_text("y")
-    assert asset_version(tmp_path) != first
-    (tmp_path / "b.css").write_text("")
-    assert asset_version(tmp_path) != first
+async def test_unbuilt_frontend_serves_a_notice_and_the_api_still_works(tmp_path: Path) -> None:
+    async with web_client(tmp_path) as c:
+        page = await c.get("/console")
+        assert page.status_code == 200
+        assert "not built" in page.text
+        assert (await c.get("/api/state")).status_code == 200
+
+
+async def test_config_endpoint_is_public_and_secret_free() -> None:
+    settings = Settings(operator_token=TOKEN, google_api_key=FAKE_GOOGLE_KEY)
+    async with client_for(settings) as c:
+        body = (await c.get("/api/config")).json()
+    assert body["operatorTokenRequired"] is True
+    assert body["leaflet"]["jsSri"] == settings.leaflet_js_sri
+    assert TOKEN not in json.dumps(body)
+    assert FAKE_GOOGLE_KEY not in json.dumps(body)
 
 
 async def test_csp_nonce_is_unique_per_request(client: httpx.AsyncClient) -> None:

@@ -1,0 +1,44 @@
+/* Console-only CSS that Tailwind utilities cannot express cleanly: Leaflet internals, map pins
+   (DOM nodes created for divIcon / tooltips), and the pause marker. Theme tokens only. */
+
+/* Pause: pressed = dashed border + visible text, not colour alone. The alt text after "/" keeps
+   the generated text out of the accessible name, which stays exactly "Pause live updates". */
+#pause-btn[aria-pressed="true"] { border-style: dashed; border-color: var(--warn); background: var(--warn-bg); }
+#pause-btn[aria-pressed="true"]::after { content: " \2014  paused"; content: " \2014  paused" / ""; white-space: pre; }
+
+/* Quiet tiles: hazards and routes carry the colour. */
+.rs-map.leaflet-container { background: var(--raised); font-family: var(--font-sans); }
+.rs-map .leaflet-tile-pane { filter: saturate(0.25) contrast(0.95); }
+@media (prefers-color-scheme: dark) {
+  .rs-map .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) saturate(0.2) brightness(0.8); }
+}
+.rs-map .leaflet-bar a { background: var(--surface); color: var(--fg); border-color: var(--line-strong); }
+.rs-map .leaflet-bar a:hover { background: var(--raised); }
+.rs-map .leaflet-bar { border: 1px solid var(--control); box-shadow: none; }
+
+.pin-host { background: none; border: 0; }
+.pin { display: inline-block; translate: -50% -50%; white-space: nowrap; }
+.pin.plate {
+  font-family: var(--font-mono); font-size: 12px; line-height: 18px; padding: 0 6px; border-radius: 5px;
+  border: 1px solid var(--control); background: var(--surface); color: var(--fg);
+}
+.pin--depot.plate { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+.pin--dest { width: 12px; height: 12px; rotate: 45deg; border: 2px solid var(--surface); background: var(--warn); }
+.pin--dest.held { background: var(--surface); border-color: var(--warn); }
+.pin--hazard {
+  font-size: 12px; font-weight: 500; padding: 0 6px; border-radius: 4px; background: var(--surface); color: var(--danger);
+}
+.leaflet-tooltip.tip { background: none; border: 0; box-shadow: none; padding: 0; }
+.leaflet-tooltip.tip::before { display: none; }
+.leaflet-tooltip.tip .pin { translate: none; }
+.legend .pin { translate: none; flex: none; }
+.legend .pin--dest { margin: 0 16px; }
+
+@media (forced-colors: active) {
+  .pin, .pin.plate { border-color: CanvasText; }
+  .legend line { stroke: CanvasText; } /* patterns carry meaning */
+  #pause-btn[aria-pressed="true"] { border-color: Highlight; }
+}
+
+/* 1.4.1: links inside text are underlined, not told apart by colour alone. */
+main a, footer a { text-decoration-line: underline; }

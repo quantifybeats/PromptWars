@@ -1,7 +1,8 @@
 # ReliefSwarm container image for Google Cloud Run.
 #
-# Two stages: a builder that resolves the locked dependencies with uv, and a slim runtime that
-# receives only the virtualenv and the application sources (no uv, no compilers, no tests).
+# Three stages: Node builds the React pages (web/), uv resolves the locked Python dependencies,
+# and a slim runtime receives only the virtualenv, the app sources and the built web/dist
+# (no Node, no uv, no compilers, no tests).
 #
 #   docker build -t reliefswarm:local .
 #   docker run --rm -p 8080:8080 reliefswarm:local      # SIMULATION_MODE=true: no keys needed
@@ -9,7 +10,18 @@
 # Base images are pinned by tag AND digest so a rebuild is byte-for-byte reproducible and a
 # re-pushed tag cannot change what we ship. Refresh both together (e.g. Dependabot/Renovate).
 
-# --- Stage 1: dependency builder -----------------------------------------------------------------
+# --- Stage 1: web build --------------------------------------------------------------------------
+FROM node:22.23.1-slim@sha256:6c74791e557ce11fc957704f6d4fe134a7bc8d6f5ca4403205b2966bd488f6b3 AS web
+
+WORKDIR /web
+# npm ci installs exactly package-lock.json; the manifest layer is reused until it changes.
+# --ignore-scripts: no dependency gets to run install hooks inside the build.
+COPY web/package.json web/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
+# --- Stage 2: Python dependency builder ----------------------------------------------------------
 FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS builder
 
 # uv is copied as a single static binary from Astral's official image (pinned), never curl|sh.
@@ -37,7 +49,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     && rm -rf /app/.venv/lib/python3.12/site-packages/pandas/tests \
     && find /app/.venv/lib/python3.12/site-packages/numpy -type d -name tests -prune -exec rm -rf {} +
 
-# --- Stage 2: runtime ----------------------------------------------------------------------------
+# --- Stage 3: runtime ----------------------------------------------------------------------------
 FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS runtime
 
 # FORWARDED_ALLOW_IPS (read by uvicorn): trust X-Forwarded-* only from non-public peer addresses.
@@ -62,8 +74,7 @@ WORKDIR /app
 # Everything stays root-owned and read-only for the app user: the process cannot modify its code.
 COPY --from=builder /app/.venv /app/.venv
 COPY app/ ./app/
-COPY static/ ./static/
-COPY templates/ ./templates/
+COPY --from=web /web/dist ./web/dist/
 
 USER 10001:10001
 

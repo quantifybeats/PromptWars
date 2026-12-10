@@ -1,0 +1,98 @@
+/* ReliefSwarm theme. Dark by default (the reference look), light when the system asks for it.
+   WCAG 2.2 AA in both: text >= 4.5:1, control borders / focus / map lines >= 3:1. */
+@import "tailwindcss";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+:root {
+  color-scheme: dark;
+  --bg: #0b0b0c;
+  --surface: #121214;
+  --raised: #1a1a1d;
+  --line: rgb(255 255 255 / 8%);
+  --line-strong: rgb(255 255 255 / 16%);
+  --control: #6e6e74;
+  --fg: #ededed;
+  --fg-2: #a1a1a6;
+  --fg-3: #8b8b91;
+  --accent: #3563f0;
+  --on-accent: #ffffff;
+  --accent-ink: #8aa8ff;
+  --ok: #5ad08f;
+  --warn: #f0b44c;
+  --warn-bg: #2a2110;
+  --danger: #ff8a80;
+  --danger-bg: #2c1513;
+  --hz-moderate: #f0b44c;
+  --hz-severe: #ff6b61;
+  --hz-extreme: #ffb3ad;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f7f7f8;
+    --surface: #ffffff;
+    --raised: #f1f1f3;
+    --line: rgb(17 17 19 / 9%);
+    --line-strong: rgb(17 17 19 / 18%);
+    --control: #8a8a90;
+    --fg: #111113;
+    --fg-2: #4b4b52;
+    --fg-3: #66666d;
+    --accent: #2f5be0;
+    --on-accent: #ffffff;
+    --accent-ink: #2f5be0;
+    --ok: #17733f;
+    --warn: #8a5a00;
+    --warn-bg: #fdf6e7;
+    --danger: #b3261e;
+    --danger-bg: #fdeeed;
+    --hz-moderate: #8a5a00;
+    --hz-severe: #c5221f;
+    --hz-extreme: #6e0b0b;
+  }
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-control: var(--control);
+  --color-fg: var(--fg);
+  --color-fg-2: var(--fg-2);
+  --color-fg-3: var(--fg-3);
+  --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-warn-bg: var(--warn-bg);
+  --color-danger: var(--danger);
+  --color-danger-bg: var(--danger-bg);
+  --font-sans: "Geist Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@layer base {
+  html { background: var(--bg); color: var(--fg); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+  body { margin: 0; }
+  a { color: var(--accent-ink); text-underline-offset: 3px; }
+  /* 2.4.7: one visible ring everywhere. */
+  :focus-visible { outline: 3px solid var(--accent-ink); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+  ::selection { background: color-mix(in srgb, var(--accent) 40%, transparent); }
+}
+
+/* 2.3.3: honour reduced motion everywhere, including Leaflet and CSS keyframes. motion/react
+   components also read the preference through <MotionConfig reducedMotion="user">. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+
+@media (forced-colors: active) {
+  :focus-visible { outline-color: Highlight; }
+}

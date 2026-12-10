@@ -1,30 +1,40 @@
 // Fetch wrapper for the JSON API (same origin; CSP connect-src 'self').
-
 const TIMEOUT_MS = 20000;
 
-/**
- * Call the API. Resolves to {ok, status, data}; never throws for HTTP errors.
- * Network failures / timeouts resolve to {ok: false, status: 0}.
- */
-export async function api(path, { method = "GET", body, headers = {} } = {}) {
+export interface ApiResult<T = unknown> {
+  ok: boolean;
+  status: number; // 0 = network failure or timeout
+  data: T | null;
+  headers?: Headers;
+}
+
+/** Never throws for HTTP errors: resolves to {ok, status, data}. */
+export async function api<T = unknown>(
+  path: string,
+  { method = "GET", body, headers = {} }: { method?: string; body?: unknown; headers?: Record<string, string> } = {},
+): Promise<ApiResult<T>> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
   try {
     const res = await fetch(path, {
       method,
-      headers: { Accept: "application/json", ...(method !== "GET" ? { "Content-Type": "application/json" } : {}), ...headers },
-      body: body ? JSON.stringify(body) : undefined,
+      headers: {
+        Accept: "application/json",
+        ...(method !== "GET" ? { "Content-Type": "application/json" } : {}),
+        ...headers,
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
       credentials: "same-origin",
       cache: "no-store",
       signal: ctrl.signal,
     });
-    let data = null;
+    let data: T | null = null;
     try {
-      data = await res.json();
+      data = (await res.json()) as T;
     } catch {
       data = null;
     }
-    return { ok: res.ok, status: res.status, data };
+    return { ok: res.ok, status: res.status, data, headers: res.headers };
   } catch {
     return { ok: false, status: 0, data: null };
   } finally {
@@ -33,15 +43,17 @@ export async function api(path, { method = "GET", body, headers = {} } = {}) {
 }
 
 /** Idempotency key (randomUUID needs a secure context; else getRandomValues). */
-export function newIdempotencyKey() {
+export function newIdempotencyKey(): string {
   if (crypto.randomUUID) return crypto.randomUUID();
   const b = crypto.getRandomValues(new Uint8Array(16));
   return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 }
 
+interface ErrorBody { error?: string; message?: string; correlation_id?: string }
+
 /** Readable error (no internals; keeps the correlation id). */
-export function errorMessage(res) {
-  const d = res.data || {};
+export function errorMessage(res: ApiResult): string {
+  const d = (res.data ?? {}) as ErrorBody;
   switch (res.status) {
     case 0:
       return "Could not reach the server. Check your connection and try again.";
@@ -67,8 +79,6 @@ export function errorMessage(res) {
     case 503:
       return "Dispatch is at capacity right now. Wait a few seconds and try again.";
     default:
-      return d.correlation_id
-        ? `Server error. Reference ${d.correlation_id}.`
-        : `Server error (HTTP ${res.status}). Try again shortly.`;
+      return d.correlation_id ? `Server error. Reference ${d.correlation_id}.` : `Server error (HTTP ${res.status}). Try again shortly.`;
   }
 }

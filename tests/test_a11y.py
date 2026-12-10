@@ -6,18 +6,21 @@ Marked ``a11y`` and deselected by default (needs a Playwright browser):
 
 Runs fully offline: the real app is served in-process by uvicorn on 127.0.0.1, and every
 other request (Leaflet CDN, map tiles) is aborted, so the page must degrade gracefully to
-its data tables.
+its data tables. The console is the built React page (``web/dist`` by default; set
+``RS_WEB_DIST`` to test another build, e.g. ``web/dist-console``).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import socket
 import threading
 import time
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -45,6 +48,9 @@ ATTRIBUTION = {
     "Routing by openrouteservice": "https://openrouteservice.org/",
 }
 UI_TIMEOUT_MS = 20_000
+ROOT = Path(__file__).resolve().parent.parent
+# Steps of the ADK workflow that every dispatch runs (app/agents), as listed in agent_trace.
+ADK_STEPS = ("weather_hazard_agent", "fleet_agent", "inventory_agent", "plan_allocation", "routing_agent")
 
 
 # --- fixtures ------------------------------------------------------------------------------------
@@ -56,7 +62,10 @@ def app_url() -> Iterator[str]:
     from app.api import create_app  # noqa: PLC0415 - lazy: the default (non-a11y) suite never needs it
 
     # Limit 0 => every order needs a human, so the keyboard flow always has one to approve.
-    app = create_app(Settings(simulation_mode=True, auto_approve_max_units=0))
+    web_dist = ROOT / os.environ.get("RS_WEB_DIST", "web/dist")
+    if not (web_dist / "console.html").is_file():
+        pytest.fail(f"frontend not built: {web_dist} (cd web && npm ci && npm run build)")
+    app = create_app(Settings(simulation_mode=True, auto_approve_max_units=0), web_dist=web_dist)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind((HOST, 0))
     port = sock.getsockname()[1]
@@ -95,7 +104,7 @@ def ui(chromium: Browser, app_url: str) -> Iterator[Page]:
     context = chromium.new_context(base_url=app_url, reduced_motion="reduce")
     context.route("**/*", _offline)
     page = context.new_page()
-    page.goto("/")
+    page.goto("/console")
     expect(page.locator("main")).to_have_attribute("data-state", "loaded", timeout=UI_TIMEOUT_MS)
     yield page
     context.close()
@@ -271,3 +280,31 @@ def test_pause_toggle_exposes_state_and_shows_it(ui: Page) -> None:
     ui.keyboard.press("Enter")
     expect(pause).to_have_attribute("aria-pressed", "false")
     expect(ui.locator("#last-updated")).to_contain_text("Live updates on")
+
+
+def test_agent_trace_lists_adk_steps_after_submit(ui: Page) -> None:
+    """The latest dispatch shows its real agent_trace in a disclosure with aria-expanded."""
+    ui.locator("#f-lat").fill("20.33")
+    ui.locator("#f-lng").fill("85.84")
+    ui.locator("#f-item-FOOD").fill("40")
+    ui.locator("#submit-btn").click()
+    expect(ui.locator("#live-status")).to_contain_text("planned", timeout=UI_TIMEOUT_MS)
+
+    rationale = ui.locator("#rationale")
+    expect(rationale).to_be_visible()
+    expect(ui.locator("#rationale-source")).to_have_text(
+        re.compile(r"^(AI-generated summary|Template explanation)$")
+    )
+    disclosure = rationale.get_by_role("button", name=re.compile(r"^Agent trace"))
+    expect(disclosure).to_have_attribute("aria-expanded", "true")
+    steps = ui.locator(f"#{disclosure.get_attribute('aria-controls')} > li")
+    for name in ADK_STEPS:
+        expect(steps.filter(has=ui.get_by_text(name, exact=True))).to_have_count(1)
+
+    disclosure.focus()
+    ui.keyboard.press("Enter")
+    expect(disclosure).to_have_attribute("aria-expanded", "false")
+    expect(steps).to_have_count(0)
+    ui.keyboard.press("Enter")
+    expect(disclosure).to_have_attribute("aria-expanded", "true")
+    assert_no_blocking_violations(ui)

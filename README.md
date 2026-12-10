@@ -33,7 +33,7 @@ Non-Google services (same `Protocol` interfaces, each with an offline mock):
 |---|---|---|
 | openrouteservice (free Standard plan) | Truck routing with `avoid_polygons` / alternatives; keyless alternatives don't exist at this quality | [app/services/ors.py](app/services/ors.py) |
 | Open-Meteo (no key) | Free, keyless, multi-location current weather | [app/services/open_meteo.py](app/services/open_meteo.py) |
-| Leaflet + OpenStreetMap tiles | Free map; Leaflet pinned with SRI | [templates/index.html](templates/index.html) |
+| Leaflet + OpenStreetMap tiles | Free map; Leaflet pinned with SRI, injected per request with the CSP nonce | [app/web.py](app/web.py) |
 
 ## Scoring criteria → evidence
 
@@ -42,8 +42,8 @@ Non-Google services (same `Protocol` interfaces, each with an offline mock):
 | **Code quality** | `ruff` (strict rule set) + `mypy --strict` clean; pure domain logic in `app/tools/` separated from I/O behind `Protocol`s ([protocols.py](app/services/protocols.py)); frozen, `extra="forbid"` Pydantic models ([models.py](app/models.py)); config-only model IDs/URLs ([config.py](app/config.py)) |
 | **Security** | Nonce CSP without `unsafe-inline`, CDN scoped to the pinned Leaflet path + SRI; body cap incl. chunked; per-client (IPv6 /64) token buckets on reads, writes and failed operator auth; strict JSON + region check; constant-time byte compare of a ≥32-char operator token; generic 500 + correlation ID; log redaction of configured secrets; prompt-injection containment; hash-chained audit; non-root container. Tests: [test_api.py](tests/test_api.py). Threat model: [ARCHITECTURE.md](ARCHITECTURE.md#threat-model-stride-lite) |
 | **Efficiency** | One Gemini call per request (0 in simulation); TTL caches + single-flight for Open-Meteo/ORS; ORS outbound token bucket; hazard index merged/buffered/prepared once per request; OR-Tools in a worker thread with time limits; re-routing only for trucks whose *remaining* path is hit; UI polls only while visible. Counters: `GET /api/metrics` |
-| **Testing** | 194 offline tests + 9 browser a11y tests; 97 % branch coverage on `app/tools`, `app/agents`, `app/models.py` (gate: 85 %); scenario tests for storm → re-route / hold → approve; Gemini 429/503/timeout/garbage fallbacks; adapter tests against recorded fixtures via `httpx.MockTransport` |
-| **Accessibility** | WCAG 2.2 AA: landmarks, skip links, labelled form with linked errors + focused error summary, polite/assertive live regions, keyboard-operable map with a table alternative, symbol+text status, both themes ≥ 4.5:1, 320 px reflow, reduced motion. `pytest -m a11y`: axe 0 serious/critical (light + dark) and a keyboard-only submit → approve flow |
+| **Testing** | 223 offline tests + 29 browser a11y tests (16 console, 13 landing); 97 % branch coverage on `app/tools`, `app/agents`, `app/models.py` (gate: 85 %); scenario tests for storm → re-route / hold → approve; Gemini 429/503/timeout/garbage fallbacks; adapter tests against recorded fixtures via `httpx.MockTransport` |
+| **Accessibility** | WCAG 2.2 AA on both pages (overview `/`, console `/console`): landmarks, skip links, labelled form with linked errors + focused error summary, polite/assertive live regions, keyboard-operable map with a table alternative, symbol+text status, dark default + light theme both ≥ 4.5:1, 320 px reflow, reduced motion honoured by every animation (`MotionConfig reducedMotion="user"`, canvas loops stop). `pytest -m a11y`: axe 0 serious/critical in dark and light at 1280 and 320 px, a keyboard-only submit → approve flow, focus rescue, and no running animation under reduced motion |
 | **Alignment** | Each problem-statement verb maps to running code in a named ADK agent (first paragraph), visible per request in `agent_trace`; live monitoring heartbeat re-plans without a request; safe-routing rule and human-approval guardrail are explicit, tested code paths |
 | **Google services** | ADK `Workflow` + `LlmAgent`, Gemini, OR-Tools (two solvers), Firestore transactions, Cloud Run — see table above |
 
@@ -115,11 +115,26 @@ Simulation mode (default): no keys, no network, deterministic.
 uv sync
 ```
 
+Build the web pages once (Node 22; the container image does this in its own stage):
+
+```bash
+cd web && npm ci && npm run build && cd ..
+```
+
 ```bash
 uv run uvicorn app.api:create_app --factory --port 8080
 ```
 
-Open http://localhost:8080 — submit a request, press **Advance simulation**, approve held orders.
+Open http://localhost:8080 for the overview and http://localhost:8080/console for the operator
+console: submit a request, press **Advance simulation**, approve held orders. Without the build
+the API still runs and the pages show a short "not built" notice.
+
+Working on the frontend: keep the API running on port 8000 and start Vite, which proxies `/api`
+and fills the page head from `GET /api/config` exactly as the server does:
+
+```bash
+cd web && npm run dev
+```
 
 Tests (offline):
 
@@ -180,7 +195,10 @@ Watch real usage at `GET /api/metrics` (service × ok/hit/miss/error/fallback).
 Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (ODbL) ·
 [Weather data by Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0) ·
 Routing by [openrouteservice](https://openrouteservice.org/) (HeiGIT) ·
-[Leaflet](https://leafletjs.com/) (BSD-2-Clause).
+[Leaflet](https://leafletjs.com/) (BSD-2-Clause) ·
+motion components adapted from [amicro](https://github.com/Subhan-code/Amicro--Micro-transitions-)
+(MIT, licence in [web/src/components/amicro/LICENSE](web/src/components/amicro/LICENSE)) ·
+[Geist](https://vercel.com/font) fonts (OFL), bundled locally.
 
 ## Deviations from spec
 
@@ -192,6 +210,7 @@ Routing by [openrouteservice](https://openrouteservice.org/) (HeiGIT) ·
 | Gemini 2.5 Flash | `gemini-3.5-flash-lite` (config) | 2.5 Flash is deprecated |
 | Seeded `Random` everywhere | Seeded in simulation; OS CSPRNG for persisted IDs in live mode | a fixed seed would repeat IDs after every restart and collide in Firestore |
 | Cache ≥ 10 min | 30 min default | keeps the Open-Meteo grid under the daily free limit |
+| Lean repo, no frontend build step | React 19 + Vite + Tailwind in `web/`, built in a Docker stage; only sources and `package-lock.json` are committed (`dist/` and `node_modules/` are ignored) | the redesign uses the amicro motion components, which are React; the build output never enters git, and the runtime image carries no Node |
 | One commit per gate | Phases 3–6 were built in parallel and partly landed in combined commits | parallel background build; history was not rewritten |
 
 ## Known limitations

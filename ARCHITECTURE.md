@@ -45,7 +45,7 @@ trucks → for each EN_ROUTE truck test only its *remaining* path against the ne
 | DoS | Large/streamed bodies, floods | 16 KiB body cap incl. chunked, per-client token bucket on POST, bounded caches/LRUs, solver time limits | `test_oversized_streamed_payload_is_413`, `test_post_rate_limit_is_429` |
 | DoS / cost | Quota exhaustion | ORS outbound token bucket, TTL caches + single-flight, 1 LLM call/request | `app/services/{ors,cache}.py` |
 | Elevation | Container breakout impact | Non-root user, slim runtime image, least-privilege service account (`roles/datastore.user`) | `Dockerfile`, `deploy.sh` |
-| XSS / clickjacking | Server data in UI | DOM `textContent` only, nonce CSP without `unsafe-inline`, `frame-ancestors 'none'` | `static/app.js`, `app/security.py` |
+| XSS / clickjacking | Server data in UI | React text nodes only (no `dangerouslySetInnerHTML`), page config as an escaped JSON data block, nonce CSP without `unsafe-inline`, `frame-ancestors 'none'` | `web/src/`, `app/web.py`, `app/security.py` |
 
 ## Trade-offs
 

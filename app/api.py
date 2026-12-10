@@ -23,7 +23,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -40,23 +39,8 @@ from app.config import Settings, get_settings
 from app.models import ReliefRequestIn
 from app.security import SecurityMiddleware, client_ip, configure_logging, rate_key
 from app.services.ratelimit import KeyedRateLimiter
+from app.web import DIST, WebPages, page_config
 from app.wiring import build_simulation
-
-ROOT = Path(__file__).resolve().parent.parent
-STATIC_DIR = ROOT / "static"
-
-
-def asset_version(directory: Path = STATIC_DIR) -> str:
-    """Content hash of every frontend file, used as the static URL prefix.
-
-    Any edit gives every asset a new URL at once, so browsers can cache them as immutable and
-    never mix old and new ES modules (relative ``./dom.js`` imports resolve inside the prefix).
-    """
-    digest = hashlib.sha256()
-    for path in sorted(p for p in directory.rglob("*") if p.is_file()):
-        digest.update(path.relative_to(directory).as_posix().encode() + b"\0" + path.read_bytes())
-    return digest.hexdigest()[:12]
-
 
 _IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9_\-]{8,64}$")
 OrderId = Annotated[str, PathParam(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")]
@@ -77,7 +61,11 @@ def _validation_details(exc: ValidationError) -> list[dict[str, str]]:
 
 
 def create_app(
-    settings: Settings | None = None, *, engine: SwarmEngine | None = None, deps: SwarmDeps | None = None
+    settings: Settings | None = None,
+    *,
+    engine: SwarmEngine | None = None,
+    deps: SwarmDeps | None = None,
+    web_dist: Path = DIST,
 ) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level, settings.secret_values())
@@ -112,9 +100,9 @@ def create_app(
     )
     app.state.engine, app.state.deps = engine, deps
     app.state.settings = settings
-    templates = Jinja2Templates(directory=ROOT / "templates")
-    static_base = f"/static/{asset_version()}"
-    app.mount(static_base, StaticFiles(directory=STATIC_DIR), name="static")
+    pages = WebPages.load(web_dist)
+    if pages.assets_dir is not None:  # Vite's content-hashed bundles: cached as immutable
+        app.mount("/assets", StaticFiles(directory=pages.assets_dir), name="assets")
 
     def get_engine(request: Request) -> SwarmEngine:
         eng: SwarmEngine = request.app.state.engine
@@ -159,24 +147,26 @@ def create_app(
         return {"status": "ok"}
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-    async def index(request: Request) -> HTMLResponse:
+    async def landing(request: Request) -> HTMLResponse:
+        return HTMLResponse(pages.render("landing", settings, request.scope["state"]["csp_nonce"]))
+
+    @app.get("/console", response_class=HTMLResponse, include_in_schema=False)
+    async def console(request: Request) -> HTMLResponse:
+        return HTMLResponse(pages.render("console", settings, request.scope["state"]["csp_nonce"]))
+
+    @app.get("/api/config")
+    async def config() -> dict[str, Any]:
+        """Public page settings (no secrets) plus the pinned Leaflet assets, so the Vite dev
+        server (web/vite.config.ts) can build the same head the production pages get."""
         s = settings
-        return templates.TemplateResponse(
-            request,
-            "index.html",
-            {
-                "csp_nonce": request.scope["state"]["csp_nonce"],
-                "static_base": static_base,
-                "tile_url": s.map_tile_url,
-                "leaflet_css_url": f"{s.leaflet_cdn_base}/leaflet.css",
-                "leaflet_js_url": f"{s.leaflet_cdn_base}/leaflet.js",
-                "leaflet_css_sri": s.leaflet_css_sri,
-                "leaflet_js_sri": s.leaflet_js_sri,
-                "simulation_mode": s.simulation_mode,
-                "region_bounds": [[s.region_min_lat, s.region_min_lng], [s.region_max_lat, s.region_max_lng]],
-                "operator_token_required": not (s.simulation_mode and s.operator_token is None),
-            },
-        )
+        base = s.leaflet_cdn_base.rstrip("/")
+        leaflet = {
+            "css": f"{base}/leaflet.css",
+            "cssSri": s.leaflet_css_sri,
+            "js": f"{base}/leaflet.js",
+            "jsSri": s.leaflet_js_sri,
+        }
+        return {**page_config(s), "leaflet": leaflet}
 
     cache: dict[str, Any] = {"version": 0, "built": -1.0, "built_version": -1, "body": b"", "etag": ""}
 

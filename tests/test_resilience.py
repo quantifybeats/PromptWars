@@ -225,9 +225,14 @@ def test_cors_origin_must_be_explicit(origin: str) -> None:
 
 
 def test_frontend_has_no_html_injection_sinks() -> None:
-    """Server data is rendered with textContent only; lock that invariant in."""
-    sinks = re.compile(r"\.(innerHTML|outerHTML|insertAdjacentHTML)\b|document\.write\(")
-    offenders = [p.name for p in (ROOT / "static").glob("*.js") if sinks.search(p.read_text())]
+    """Server data reaches the DOM only as React text nodes; lock that invariant in."""
+    sinks = re.compile(
+        r"dangerouslySetInnerHTML|\.(innerHTML|outerHTML|insertAdjacentHTML)\b"
+        r"|document\.write\(|\beval\(|new Function\("
+    )
+    sources = [p for p in (ROOT / "web" / "src").rglob("*") if p.suffix in {".ts", ".tsx"}]
+    assert sources, "web/src not found"
+    offenders = [str(p.relative_to(ROOT)) for p in sources if sinks.search(p.read_text())]
     assert offenders == []
 
 

@@ -4,8 +4,7 @@
 *
 
 !app/
-!static/
-!templates/
+!web/
 !pyproject.toml
 !uv.lock
 !.python-version
@@ -18,3 +17,5 @@
 **/*.pem
 **/*.key
 **/.DS_Store
+web/node_modules/
+web/dist*/
