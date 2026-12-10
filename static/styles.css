@@ -183,8 +183,9 @@ tbody td:last-child { white-space: nowrap; }
 /* 2.3.3 / user preference: no motion, including Leaflet zoom/fade transitions. */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
-    animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important; scroll-behavior: auto !important;
+    /* 'none', not a 0.01ms duration: transition-property defaults to 'all', so a tiny duration
+       would still turn every colour change (e.g. a theme switch) into a transition. */
+    animation: none !important; transition: none !important; scroll-behavior: auto !important;
   }
 }
 
