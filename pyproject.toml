@@ -65,3 +65,13 @@ branch = true
 show_missing = true
 skip_covered = true
 fail_under = 85
+
+# Vercel (FastAPI preset, entrypoint app/main.py): build the React pages after the Python install.
+# --include=dev: the build needs Vite/TypeScript even if the platform sets NODE_ENV=production.
+# node_modules is deleted afterwards so it never ships inside the Python function bundle.
+[tool.vercel.scripts]
+build = "sh -c 'cd web && npm ci --include=dev --ignore-scripts --no-audit --no-fund && npm run build && rm -rf node_modules'"
+
+# Every request goes through the app, so /assets keeps its CSP and immutable cache headers.
+[tool.vercel.fastapi.static]
+cdn = false

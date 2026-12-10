@@ -129,6 +129,9 @@ Open http://localhost:8080 for the overview and http://localhost:8080/console fo
 console: submit a request, press **Advance simulation**, approve held orders. Without the build
 the API still runs and the pages show a short "not built" notice.
 
+On Vercel (FastAPI preset, `app/main.py`) the same build runs from `[tool.vercel.scripts]` in
+[pyproject.toml](pyproject.toml).
+
 Working on the frontend: keep the API running on port 8000 and start Vite, which proxies `/api`
 and fills the page head from `GET /api/config` exactly as the server does:
 
