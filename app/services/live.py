@@ -55,4 +55,5 @@ async def build_live(
         audit=AuditLog(repo, clock),
         llm=build_gemini(settings),
     )
+    await repo.seed_if_empty()  # first deploy: demo depots + fleet; no-op afterwards
     return SwarmEngine(deps), deps, http

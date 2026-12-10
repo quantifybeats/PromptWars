@@ -46,6 +46,10 @@ class RouteProvider(Protocol):
         ...
 
 
+class WeatherUnavailableError(RuntimeError):
+    """The weather provider could not answer (network, quota, malformed payload)."""
+
+
 class RoutingUnavailableError(RuntimeError):
     """The routing provider could not answer (quota, 5xx, timeout, no route)."""
 

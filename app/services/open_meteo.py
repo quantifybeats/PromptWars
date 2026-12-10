@@ -20,16 +20,15 @@ from app.models import LatLng, WeatherSample
 from app.services.cache import TTLCache
 from app.services.http import OutboundHttp, UpstreamError
 from app.services.metrics import Metrics, Outcome
+from app.services.protocols import WeatherUnavailableError
+
+__all__ = ["OpenMeteoWeather", "WeatherUnavailableError", "parse_locations"]
 
 SERVICE = "open_meteo"
 CURRENT_VARIABLES = "wind_gusts_10m,precipitation,weather_code"
 # 100 points per request keeps the URL near 1.6 KB at 2-decimal coordinates (far below common 8 KB
 # server limits) and matches the 100-coordinate cap Open-Meteo documents for its elevation API.
 CHUNK_SIZE = 100
-
-
-class WeatherUnavailableError(RuntimeError):
-    """Open-Meteo could not be reached or returned an unusable payload."""
 
 
 class _External(BaseModel):

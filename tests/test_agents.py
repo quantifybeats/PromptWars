@@ -25,6 +25,7 @@ from app.models import (
     VehicleStatus,
     WeatherSample,
 )
+from app.services.metrics import Outcome
 from app.services.mocks import SimRouteProvider
 from app.tools.audit import verify_chain
 from app.tools.geo import haversine_km, line_of
@@ -333,3 +334,21 @@ def test_advance_along_interpolates_and_arrives() -> None:
     assert not arrived
     assert loc.lng == pytest.approx(85.15, abs=1e-6)
     assert advance_along((a, b, c), 0, a, leg * 5) == (c, 2, True)
+
+
+async def test_weather_outage_keeps_known_hazards() -> None:
+    """A weather outage must not silently clear storms that were already detected."""
+    from app.agents.gather import get_hazards  # noqa: PLC0415
+    from app.services.protocols import WeatherUnavailableError  # noqa: PLC0415
+
+    _, deps = build_simulation(Settings())
+    known = await get_hazards(deps)
+    await deps.repo.save_hazards(known)
+
+    class DownWeather:
+        async def sample(self, points: object) -> object:
+            raise WeatherUnavailableError("down")
+
+    down = dataclasses.replace(deps, weather=DownWeather())
+    assert [h.id for h in await get_hazards(down)] == [h.id for h in known if h.is_active(deps.clock.now())]
+    assert deps.metrics.get("weather", Outcome.FALLBACK) == 1

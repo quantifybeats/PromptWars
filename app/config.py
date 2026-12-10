@@ -69,7 +69,7 @@ class Settings(BaseSettings):
     hazard_buffer_km: Annotated[float, Field(ge=0, le=50)] = 2.0
     hazard_ttl_minutes: Annotated[int, Field(ge=5, le=24 * 60)] = 60
     weather_grid_step_deg: Annotated[float, Field(gt=0.01, le=1.0)] = 0.2
-    cache_ttl_seconds: Annotated[int, Field(ge=600)] = 900
+    cache_ttl_seconds: Annotated[int, Field(ge=600)] = 1800
     cache_coord_decimals: Annotated[int, Field(ge=1, le=4)] = 2
 
     # --- Operating region (bbox) — default: coastal Odisha, India (cyclone-prone) -----

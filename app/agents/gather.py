@@ -17,6 +17,8 @@ from pydantic import SkipValidation
 
 from app.agents.deps import DispatchBoard, SwarmDeps
 from app.models import HazardZone
+from app.services.metrics import Outcome
+from app.services.protocols import WeatherUnavailableError
 from app.tools.hazards import grid_points, samples_to_hazards
 
 
@@ -26,8 +28,15 @@ async def get_hazards(deps: SwarmDeps) -> list[HazardZone]:
     points = grid_points(
         s.region_min_lat, s.region_max_lat, s.region_min_lng, s.region_max_lng, s.weather_grid_step_deg
     )
-    samples = await deps.weather.sample(points)
     now = deps.clock.now()
+    try:
+        samples = await deps.weather.sample(points)
+    except WeatherUnavailableError:
+        # Fail safe: an outage must not erase storms we already know about. Keep the last
+        # stored hazards that have not expired; they are re-checked on the next refresh.
+        deps.metrics.incr("weather", Outcome.FALLBACK)
+        *_, stored = await deps.repo.load_state()
+        return [h for h in stored if h.is_active(now)]
     return samples_to_hazards(
         samples,
         step_deg=s.weather_grid_step_deg,
