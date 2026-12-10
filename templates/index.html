@@ -53,7 +53,7 @@
     <div class="layout">
       <section class="panel" aria-labelledby="request-heading">
         <h2 id="request-heading">Request relief supplies</h2>
-        <div id="error-summary" class="error-summary" tabindex="-1" aria-labelledby="error-summary-title" hidden>
+        <div id="error-summary" class="error-summary" role="group" tabindex="-1" aria-labelledby="error-summary-title" aria-describedby="error-list" hidden>
           <h3 id="error-summary-title">There is a problem</h3>
           <ul id="error-list"></ul>
         </div>
@@ -137,9 +137,10 @@
         {% endif %}
         <p class="hint" id="last-updated">Loading current state&hellip;</p>
         <div id="rationale" class="rationale" hidden>
-          <h3>Latest dispatch rationale</h3>
+          <h3>Latest dispatch explanation</h3>
+          <p class="badge badge--neutral" id="rationale-source"></p>
           <p id="rationale-text"></p>
-          <p class="hint" id="rationale-source"></p>
+          <p class="hint">Explanation only. Decide using the status, route and reason in the Dispatch orders table.</p>
         </div>
         <h3>Recent events</h3>
         <ol id="activity-log" class="log"></ol>

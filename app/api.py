@@ -21,12 +21,21 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.agents.deps import SwarmDeps
-from app.agents.engine import OrderNotFoundError, OrderStateError, SwarmEngine
+from app.agents.engine import (
+    BusyError,
+    IdempotencyConflictError,
+    OrderNotFoundError,
+    OrderStateError,
+    SwarmEngine,
+    TooManyPendingError,
+)
 from app.config import Settings, get_settings
 from app.models import ReliefRequestIn
-from app.security import SecurityMiddleware, configure_logging
+from app.security import SecurityMiddleware, client_ip, configure_logging, rate_key
+from app.services.ratelimit import KeyedRateLimiter
 from app.wiring import build_simulation
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -36,8 +45,8 @@ AUDIT_TAIL = 20
 ORDERS_TAIL = 200
 
 
-def _error(status: int, error: str, **extra: Any) -> JSONResponse:
-    return JSONResponse({"error": error, **extra}, status_code=status)
+def _error(status: int, error: str, headers: dict[str, str] | None = None, **extra: Any) -> JSONResponse:
+    return JSONResponse({"error": error, **extra}, status_code=status, headers=headers)
 
 
 def _validation_details(exc: ValidationError) -> list[dict[str, str]]:
@@ -52,7 +61,7 @@ def create_app(
     settings: Settings | None = None, *, engine: SwarmEngine | None = None, deps: SwarmDeps | None = None
 ) -> FastAPI:
     settings = settings or get_settings()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, settings.secret_values())
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -72,8 +81,9 @@ def create_app(
     app = FastAPI(
         title="ReliefSwarm",
         version="0.1.0",
-        docs_url=None,  # Swagger UI loads third-party scripts our CSP forbids; /openapi.json stays
+        docs_url=None,  # Swagger UI loads third-party scripts our CSP forbids
         redoc_url=None,
+        openapi_url="/openapi.json" if settings.simulation_mode else None,
         lifespan=lifespan,
     )
     app.state.engine, app.state.deps = engine, deps
@@ -85,19 +95,28 @@ def create_app(
         eng: SwarmEngine = request.app.state.engine
         return eng
 
-    def require_operator(token: str | None) -> None:
+    auth_failures = KeyedRateLimiter(per_minute=settings.auth_failures_per_minute, burst=5)
+
+    def require_operator(request: Request, token: str | None) -> None:
         expected = settings.operator_token
         if expected is None and settings.simulation_mode:
-            return  # simulation demo: no operator secret configured
-        if (
-            expected is None
-            or token is None
-            or not secrets.compare_digest(token, expected.get_secret_value())
-        ):
+            return  # simulation demo with no operator secret: only simulated stock can move
+        ok = (
+            expected is not None
+            and bool(token)
+            # bytes compare: constant-time and safe for non-ASCII header values
+            and secrets.compare_digest(
+                (token or "").encode("utf-8", "surrogateescape"), expected.get_secret_value().encode()
+            )
+        )
+        if not ok:
+            key = rate_key(client_ip(request.scope, settings.trust_proxy_headers))
+            if not auth_failures.allow(key):
+                raise HTTPException(status_code=429, detail="rate limited")
             raise HTTPException(status_code=401, detail="operator token required")
 
-    @app.exception_handler(HTTPException)
-    async def http_error(_: Request, exc: HTTPException) -> JSONResponse:
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(_: Request, exc: StarletteHTTPException) -> JSONResponse:
         return _error(
             exc.status_code, str(exc.detail).replace(" ", "_") if exc.status_code < 500 else "error"
         )
@@ -157,6 +176,8 @@ def create_app(
         request: Request, idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None
     ) -> JSONResponse:
         """Submit a relief request (``ReliefRequestIn``); strict JSON, unknown fields -> 422."""
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            return _error(415, "unsupported_media_type")
         if idempotency_key is not None and not _IDEMPOTENCY_KEY.fullmatch(idempotency_key):
             return _error(
                 422, "validation_error", detail=[{"field": "Idempotency-Key", "message": "invalid"}]
@@ -165,11 +186,21 @@ def create_app(
             body = ReliefRequestIn.model_validate_json(await request.body())
         except ValidationError as exc:
             return _error(422, "validation_error", detail=_validation_details(exc))
-        result = await get_engine(request).submit(body, idempotency_key)
+        if not settings.in_region(body.location.lat, body.location.lng):
+            detail = [{"field": "location", "message": "outside the operating region"}]
+            return _error(422, "validation_error", detail=detail)
+        try:
+            result = await get_engine(request).submit(body, idempotency_key)
+        except BusyError:
+            return _error(503, "busy", headers={"Retry-After": "5"})
+        except TooManyPendingError:
+            return _error(429, "too_many_pending", headers={"Retry-After": "60"})
+        except IdempotencyConflictError as exc:
+            return _error(409, "idempotency_conflict", message=str(exc))
         return JSONResponse(result.model_dump(mode="json"))
 
     async def decide(request: Request, order_id: str, token: str | None, approve: bool) -> JSONResponse:
-        require_operator(token)
+        require_operator(request, token)
         eng = get_engine(request)
         try:
             order = await (eng.approve if approve else eng.reject)(order_id, actor="operator")
@@ -196,9 +227,12 @@ def create_app(
         return await decide(request, order_id, x_operator_token, approve=False)
 
     @app.post("/api/simulate/tick")
-    async def tick(request: Request) -> dict[str, Any]:
+    async def tick(
+        request: Request, x_operator_token: Annotated[str | None, Header(max_length=256)] = None
+    ) -> dict[str, Any]:
         if not settings.simulation_mode:
             raise HTTPException(status_code=404, detail="not found")
+        require_operator(request, x_operator_token)
         return dataclasses.asdict(await get_engine(request).tick())
 
     @app.get("/api/metrics")

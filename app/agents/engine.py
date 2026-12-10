@@ -30,6 +30,7 @@ from app.models import (
     VehicleStatus,
 )
 from app.services.protocols import ConflictError
+from app.tools.audit import sha256_hex
 from app.tools.geo import haversine_km, line_of
 from app.tools.hazards import HazardIndex
 from app.tools.routing import plan_multi_leg
@@ -43,6 +44,18 @@ class OrderNotFoundError(LookupError):
 
 class OrderStateError(RuntimeError):
     """The order cannot make the requested transition (message is safe to show)."""
+
+
+class BusyError(RuntimeError):
+    """Dispatch capacity is saturated; the client should retry later (HTTP 503)."""
+
+
+class TooManyPendingError(RuntimeError):
+    """Too many orders await humans; new intake pauses until they are handled (HTTP 429)."""
+
+
+class IdempotencyConflictError(RuntimeError):
+    """The Idempotency-Key was already used with a different body, or its result has expired."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,26 +105,43 @@ class SwarmEngine:
         self._advance_clock = advance_clock  # only set in simulation
         self._results: OrderedDict[str, DispatchResult] = OrderedDict()
         self._inflight: dict[str, asyncio.Task[DispatchResult]] = {}
-        self._lock = asyncio.Lock()  # serialises state-mutating operations in this process
+        self._lock = deps.state_lock  # serialises state commits; planning + LLM run outside it
+        self._slots = asyncio.Semaphore(deps.settings.max_concurrent_dispatches)
 
     # --- intake -------------------------------------------------------------------------------
 
     async def submit(self, body: ReliefRequestIn, idempotency_key: str | None = None) -> DispatchResult:
+        """Dispatch a request. With an ``Idempotency-Key`` the same body returns the same result;
+        a different body under a used key is a conflict (never silently replayed)."""
         if idempotency_key is None:
             return await self._dispatch(body)
+        fingerprint = sha256_hex(body.model_dump(mode="json"))
         known = await self.deps.repo.get_idempotent(idempotency_key)
-        if known is not None and known in self._results:
-            return self._results[known]
+        if known is not None:
+            request_id, _, stored_fp = known.partition("|")
+            if stored_fp != fingerprint:
+                raise IdempotencyConflictError("Idempotency-Key reused with a different body")
+            if request_id in self._results:
+                return self._results[request_id]
+            raise IdempotencyConflictError(f"request {request_id} already processed; see /api/state")
         task = self._inflight.get(idempotency_key)
         if task is None:
-            task = asyncio.ensure_future(self._dispatch(body, idempotency_key))
+            task = asyncio.ensure_future(self._dispatch(body, idempotency_key, fingerprint))
             self._inflight[idempotency_key] = task
             task.add_done_callback(lambda _: self._inflight.pop(idempotency_key, None))
         return await asyncio.shield(task)
 
-    async def _dispatch(self, body: ReliefRequestIn, idempotency_key: str | None = None) -> DispatchResult:
-        async with self._lock:
+    async def _dispatch(
+        self, body: ReliefRequestIn, idempotency_key: str | None = None, fingerprint: str = ""
+    ) -> DispatchResult:
+        if self._slots.locked():
+            raise BusyError("dispatch capacity full")
+        async with self._slots:
             deps = self.deps
+            _, _, orders, _ = await deps.repo.load_state()
+            pending = sum(1 for o in orders if o.status is OrderStatus.PENDING_HUMAN_APPROVAL)
+            if pending >= deps.settings.max_pending_orders:
+                raise TooManyPendingError(f"{pending} orders await approval")
             request = ReliefRequest(**dict(body), id=deps.new_id("REQ"), created_at=deps.clock.now())
             await deps.audit.record(
                 actor="api",
@@ -123,7 +153,7 @@ class SwarmEngine:
             )
             result = await run_dispatch(deps, request)
             if idempotency_key is not None:
-                await deps.repo.put_idempotent(idempotency_key, request.id)
+                await deps.repo.put_idempotent(idempotency_key, f"{request.id}|{fingerprint}")
             self._results[request.id] = result
             while len(self._results) > _RESULT_CACHE:
                 self._results.popitem(last=False)

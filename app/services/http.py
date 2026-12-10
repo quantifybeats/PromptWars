@@ -39,6 +39,7 @@ class UpstreamError(RuntimeError):
         super().__init__(f"{service}: {detail}")
         self.service = service
         self.status = status
+        self.detail = detail
 
 
 @overload
@@ -121,17 +122,17 @@ class OutboundHttp:
         """
         target = self._checked_url(url)
         shown = redact(str(target))
-        status: int | None = None
-        detail = "no attempt made"
-        for attempt in range(self._retries + 1):
+        attempt = 0
+        while True:
             if before_attempt is not None:
                 await before_attempt()
+            status: int | None = None
             try:
                 resp = await self._client.request(method, target, params=params, json=json, headers=headers)
             except httpx.TimeoutException:
-                status, detail, retry = None, "timeout", True
+                detail, retry = "timeout", True
             except httpx.TransportError as exc:
-                status, detail, retry = None, f"transport error ({type(exc).__name__})", True
+                detail, retry = f"transport error ({type(exc).__name__})", True
             else:
                 if resp.is_success and len(resp.content) <= MAX_RESPONSE_BYTES:
                     self._metrics.incr(service, Outcome.OK)
@@ -140,11 +141,13 @@ class OutboundHttp:
                 detail = f"HTTP {status}" if not resp.is_success else "response too large"
                 retry = _retryable(status)
             self._metrics.incr(service, Outcome.ERROR)
-            log.warning("outbound %s %s %s failed: %s (attempt %d)", service, method, shown, detail, attempt + 1)
-            if not retry or attempt == self._retries:
-                break
+            log.warning(
+                "outbound %s %s %s failed: %s (attempt %d)", service, method, shown, detail, attempt + 1
+            )
+            if not retry or attempt >= self._retries:
+                raise UpstreamError(service, status, detail)
             await self._sleep(self.backoff(attempt))
-        raise UpstreamError(service, status, detail)
+            attempt += 1
 
     async def aclose(self) -> None:
         """Close the pooled connections (call on application shutdown)."""

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from collections.abc import Callable
 
 from app.services.clock import monotonic
@@ -57,12 +58,16 @@ class KeyedRateLimiter:
         self._rate = per_minute / 60.0
         self._burst = burst
         self._max = max_keys
-        self._buckets: dict[str, TokenBucket] = {}
+        self._buckets: OrderedDict[str, TokenBucket] = OrderedDict()
 
     def allow(self, key: str) -> bool:
+        """LRU-bounded: an attacker rotating keys evicts the *least recently active* buckets,
+        so a client that keeps sending stays tracked."""
         bucket = self._buckets.get(key)
         if bucket is None:
             if len(self._buckets) >= self._max:
-                self._buckets.pop(next(iter(self._buckets)))
+                self._buckets.popitem(last=False)
             bucket = self._buckets[key] = TokenBucket(rate_per_sec=self._rate, capacity=self._burst)
+        else:
+            self._buckets.move_to_end(key)
         return bucket.try_acquire()

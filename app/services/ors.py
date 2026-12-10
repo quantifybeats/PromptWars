@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Annotated, Any, Literal
 
 import shapely
@@ -22,6 +22,7 @@ from shapely.geometry import mapping
 from app.config import Settings
 from app.models import LatLng, RouteCandidate
 from app.services.cache import TTLCache
+from app.services.clock import monotonic
 from app.services.http import OutboundHttp, UpstreamError
 from app.services.metrics import Metrics, Outcome
 from app.services.protocols import RoutingUnavailableError
@@ -50,7 +51,9 @@ class _Properties(_External):
 
 class _LineString(_External):
     type: Literal["LineString"]
-    coordinates: Annotated[list[Annotated[list[float], Field(min_length=2, max_length=3)]], Field(min_length=2)]
+    coordinates: Annotated[
+        list[Annotated[list[float], Field(min_length=2, max_length=3)]], Field(min_length=2)
+    ]
 
 
 class _Feature(_External):
@@ -63,14 +66,14 @@ class _FeatureCollection(_External):
     features: Annotated[list[_Feature], Field(min_length=1)]
 
 
-def quota_bucket(per_minute: int) -> TokenBucket:
+def quota_bucket(per_minute: int, *, time_fn: Callable[[], float] = monotonic) -> TokenBucket:
     """Bucket whose worst case in any 60 s window is ``per_minute`` requests (for ``per_minute`` >= 2).
 
     A full bucket allows a burst of ``capacity``; refilling at ``(per_minute - capacity) / 60`` per
     second then adds at most the remainder of the minute's quota.
     """
     capacity = max(1, per_minute // 4)
-    return TokenBucket(rate_per_sec=max(1, per_minute - capacity) / 60.0, capacity=capacity)
+    return TokenBucket(rate_per_sec=max(1, per_minute - capacity) / 60.0, capacity=capacity, time_fn=time_fn)
 
 
 def downsample(coords: Sequence[Sequence[float]], max_points: int = MAX_PATH_POINTS) -> list[Sequence[float]]:
@@ -82,15 +85,20 @@ def downsample(coords: Sequence[Sequence[float]], max_points: int = MAX_PATH_POI
     return [coords[round(i * step)] for i in range(max_points)]
 
 
-def avoid_geojson(avoid: Sequence[Polygon]) -> dict[str, Any]:
-    """Union the avoid areas and encode them as one GeoJSON MultiPolygon (6-decimal coordinates)."""
+def avoid_geojson(avoid: Sequence[Polygon]) -> dict[str, Any] | None:
+    """Union the avoid areas into one GeoJSON MultiPolygon (6-decimal grid); None if nothing remains."""
     merged = shapely.set_precision(shapely.unary_union(list(avoid)), 10**-COORD_DECIMALS)
-    polygons = list(merged.geoms) if isinstance(merged, MultiPolygon) else [merged]
-    return dict(mapping(MultiPolygon([p for p in polygons if isinstance(p, Polygon) and not p.is_empty])))
+    polygons = [g for g in shapely.get_parts(merged) if isinstance(g, Polygon) and not g.is_empty]
+    return dict(mapping(MultiPolygon(polygons))) if polygons else None
 
 
 def build_body(
-    origin: LatLng, destination: LatLng, *, avoid: Sequence[Polygon] | None, alternatives: int, max_alternatives: int
+    origin: LatLng,
+    destination: LatLng,
+    *,
+    avoid: Sequence[Polygon] | None,
+    alternatives: int,
+    max_alternatives: int,
 ) -> dict[str, Any]:
     """Directions request body: ``[lng, lat]`` order, no turn instructions, optional avoid/alternatives."""
     body: dict[str, Any] = {
@@ -100,8 +108,9 @@ def build_body(
         ],
         "instructions": False,
     }
-    if avoid:
-        body["options"] = {"avoid_polygons": avoid_geojson(avoid)}
+    area = avoid_geojson(avoid) if avoid else None
+    if area is not None:
+        body["options"] = {"avoid_polygons": area}
     if alternatives > 1:
         body["alternative_routes"] = {
             "target_count": min(alternatives, max_alternatives),
@@ -175,20 +184,32 @@ class OrsRouter:
             f"{round(origin.lat, d)},{round(origin.lng, d)}>{round(destination.lat, d)},"
             f"{round(destination.lng, d)}|{_avoid_digest(avoid)}|{alternatives}"
         )
-        body = build_body(
-            origin, destination, avoid=avoid, alternatives=alternatives, max_alternatives=self._max_alternatives
+        # The body (union + encoding of the avoid areas) is only built on a cache miss.
+        routes = await self._cache.get_or_load(
+            key,
+            lambda: self._fetch(
+                build_body(
+                    origin,
+                    destination,
+                    avoid=avoid,
+                    alternatives=alternatives,
+                    max_alternatives=self._max_alternatives,
+                )
+            ),
         )
-        routes = await self._cache.get_or_load(key, lambda: self._fetch(body))
         return list(routes[: max(1, alternatives)])
 
     async def _fetch(self, body: dict[str, Any]) -> tuple[RouteCandidate, ...]:
-        headers = {"Authorization": self._key.get_secret_value(), "Accept": "application/geo+json"}
+        headers = {
+            "Authorization": self._key.get_secret_value(),
+            "Accept": "application/json, application/geo+json",
+        }
         try:
             resp = await self._http.request(
                 SERVICE, "POST", self._url, json=body, headers=headers, before_attempt=self._take_token
             )
         except UpstreamError as exc:
-            raise RoutingUnavailableError(f"openrouteservice unavailable ({str(exc).split(': ', 1)[-1]})") from exc
+            raise RoutingUnavailableError(f"openrouteservice unavailable ({exc.detail})") from exc
         try:
             return tuple(parse_routes(resp.content))
         except ValidationError as exc:

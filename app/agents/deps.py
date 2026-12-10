@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import random
+import secrets
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -43,6 +45,8 @@ class SwarmDeps:
     metrics: Metrics
     audit: AuditLog
     llm: BaseLlm | None  # None -> template rationale (simulation / no key)
+    state_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    """Serialises stock/vehicle/order commits in this process (planning and the LLM run outside it)."""
 
     @property
     def proj(self) -> LocalProjection:
@@ -81,8 +85,11 @@ class SwarmDeps:
         return VrpParams(s.vehicle_speed_kmh, s.road_factor, s.solver_time_limit_seconds)
 
     def new_id(self, prefix: str) -> str:
-        """Seeded IDs: reproducible in simulation, collision-resistant (48 bits) live."""
-        return f"{prefix}-{self.rng.getrandbits(48):012x}"
+        """Seeded (reproducible) IDs in simulation; CSPRNG IDs live, so restarts and
+        instances never collide."""
+        if self.settings.simulation_mode:
+            return f"{prefix}-{self.rng.getrandbits(48):012x}"
+        return f"{prefix}-{secrets.token_hex(8)}"
 
     def hazard_index(self, hazards: list[HazardZone], now: datetime) -> HazardIndex:
         return HazardIndex(hazards, now=now, buffer_km=self.settings.hazard_buffer_km, proj=self.proj)

@@ -1,0 +1,30 @@
+# Local guardrails, run on every commit:  uvx pre-commit install  (then: uvx pre-commit run -a)
+# Revs are immutable release tags verified with `git ls-remote`; CI re-runs the same checks.
+minimum_pre_commit_version: "3.2.0"
+
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1  # 83d9cd684c87d95d656c1458ef04895a7f1cbd8e
+    hooks:
+      - id: gitleaks  # scans staged changes; pre-commit bootstraps Go if it is not installed
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6  # 9026c9127e153371d7a78dfcb0c45ae2046a3d10 (= ruff version in uv.lock)
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+        types_or: [python, pyi]  # do not reformat Markdown docs
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0  # 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c
+    hooks:
+      - id: detect-private-key
+      - id: check-added-large-files
+        args: [--maxkb=200]
+        exclude: ^uv\.lock$  # the lockfile (~260 kB) is required and reviewed via `uv lock`
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: end-of-file-fixer
+      - id: trailing-whitespace

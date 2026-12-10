@@ -1,0 +1,11 @@
+{"type": "FeatureCollection",
+ "bbox": [85.8245, 20.2961, 85.8828, 20.4625],
+ "features": [
+  {"type": "Feature", "bbox": [85.8245, 20.2961, 85.8828, 20.4625],
+   "properties": {"summary": {"distance": 24350.7, "duration": 1830.0}, "way_points": [0, 4],
+                  "segments": [{"distance": 24350.7, "duration": 1830.0}]},
+   "geometry": {"type": "LineString", "coordinates": [[85.8245, 20.2961], [85.835, 20.33], [85.851, 20.38], [85.87, 20.43], [85.8828, 20.4625]]}}
+ ],
+ "metadata": {"attribution": "openrouteservice.org | OpenStreetMap contributors", "service": "routing",
+              "query": {"coordinates": [[85.8245, 20.2961], [85.8828, 20.4625]], "profile": "driving-hgv", "format": "geojson"},
+              "engine": {"version": "9.x"}}}

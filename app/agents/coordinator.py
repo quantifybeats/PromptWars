@@ -75,10 +75,14 @@ def _plan_allocation(deps: SwarmDeps, board: DispatchBoard) -> Any:
 def _commit_orders(deps: SwarmDeps, board: DispatchBoard) -> Any:
     async def commit_orders(node_input: Any) -> str:
         """Tool: guardrail decision per vehicle trip, stock reservation, persistence, audit."""
-        orders = build_orders(deps, board)
-        orders = [await _reserve(deps, o) for o in orders]
-        await deps.repo.save_orders(orders)
-        await deps.repo.save_vehicles(_dispatched_vehicles(board, orders))
+        async with deps.state_lock:
+            # Re-read the fleet under the lock: a concurrent dispatch may have taken a truck
+            # since this request's gather step.
+            busy = {v.id for v in await deps.repo.list_vehicles() if v.status is not VehicleStatus.IDLE}
+            orders = [_taken(o) if o.vehicle_id in busy else o for o in build_orders(deps, board)]
+            orders = [await _reserve(deps, o) for o in orders]
+            await deps.repo.save_orders(orders)
+            await deps.repo.save_vehicles(_dispatched_vehicles(board, orders))
         for o in orders:
             await deps.audit.record(
                 actor=ACTOR,
@@ -123,6 +127,16 @@ def build_orders(deps: SwarmDeps, board: DispatchBoard) -> list[DispatchOrder]:
             )
         )
     return orders
+
+
+def _taken(order: DispatchOrder) -> DispatchOrder:
+    return order.model_copy(
+        update={
+            "status": OrderStatus.PENDING_HUMAN_APPROVAL,
+            "reason": "assigned truck was taken by a concurrent dispatch; re-plan or approve",
+            "route": None,
+        }
+    )
 
 
 async def _reserve(deps: SwarmDeps, order: DispatchOrder) -> DispatchOrder:

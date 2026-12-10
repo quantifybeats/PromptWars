@@ -1,0 +1,13 @@
+{"type": "FeatureCollection",
+ "features": [
+  {"type": "Feature",
+   "properties": {"summary": {"distance": 24350.7, "duration": 1830.0}, "way_points": [0, 2]},
+   "geometry": {"type": "LineString", "coordinates": [[85.8245, 20.2961], [85.851, 20.38], [85.8828, 20.4625]]}},
+  {"type": "Feature",
+   "properties": {"summary": {"distance": 27900.0, "duration": 2100.0}, "way_points": [0, 2]},
+   "geometry": {"type": "LineString", "coordinates": [[85.8245, 20.2961], [85.80, 20.39], [85.8828, 20.4625]]}},
+  {"type": "Feature",
+   "properties": {"summary": {"distance": 30120.4, "duration": 2290.5}, "way_points": [0, 2]},
+   "geometry": {"type": "LineString", "coordinates": [[85.8245, 20.2961], [85.91, 20.37], [85.8828, 20.4625]]}}
+ ],
+ "metadata": {"attribution": "openrouteservice.org | OpenStreetMap contributors", "service": "routing"}}

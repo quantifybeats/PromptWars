@@ -90,6 +90,10 @@ class Settings(BaseSettings):
     max_body_bytes: Annotated[int, Field(ge=1024, le=1_048_576)] = 16_384
     rate_limit_per_minute: Annotated[int, Field(ge=1)] = 30
     rate_limit_burst: Annotated[int, Field(ge=1)] = 10
+    read_rate_limit_per_minute: Annotated[int, Field(ge=1)] = 240
+    auth_failures_per_minute: Annotated[int, Field(ge=1)] = 5
+    max_concurrent_dispatches: Annotated[int, Field(ge=1, le=64)] = 8
+    max_pending_orders: Annotated[int, Field(ge=1)] = 100
     enable_hsts: bool = False
     trust_proxy_headers: bool = False
     """Use the right-most X-Forwarded-For hop (appended by Cloud Run's front end) as client IP."""
@@ -127,12 +131,30 @@ class Settings(BaseSettings):
             ]
             if missing:
                 raise ValueError(f"live mode requires: {', '.join(missing).upper()}")
+        if self.operator_token is not None and len(self.operator_token.get_secret_value()) < 32:
+            raise ValueError("OPERATOR_TOKEN must be at least 32 characters")
+        if any(not o.startswith(("https://", "http://localhost")) for o in self.cors_allowed_origins):
+            raise ValueError("CORS_ALLOWED_ORIGINS must list explicit https origins (no '*' or 'null')")
         return self
 
     # --- Derived values (never hand-typed elsewhere) -----------------------------------------
     @property
     def tile_host(self) -> str:
         return _host(self.map_tile_url.replace("{s}.", ""))
+
+    def secret_values(self) -> tuple[str, ...]:
+        """Configured secret strings, so log redaction can mask them verbatim."""
+        return tuple(
+            v.get_secret_value()
+            for v in (self.google_api_key, self.ors_api_key, self.operator_token)
+            if v is not None and v.get_secret_value()
+        )
+
+    def in_region(self, lat: float, lng: float) -> bool:
+        return (
+            self.region_min_lat <= lat <= self.region_max_lat
+            and self.region_min_lng <= lng <= self.region_max_lng
+        )
 
     @property
     def leaflet_cdn_origin(self) -> str:

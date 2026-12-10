@@ -12,6 +12,7 @@ Per request it:
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import re
@@ -26,18 +27,21 @@ from app.services.ratelimit import KeyedRateLimiter
 
 log = logging.getLogger("reliefswarm.http")
 
-_SECRET_PATTERNS = (
-    re.compile(
-        r"(?i)(authorization|x-operator-token|api[_-]?key|key|token)([\"']?\s*[:=]\s*[\"']?)([^\s\"'&,]+)"
-    ),
-    re.compile(r"AIza[0-9A-Za-z_\-]{20,}"),
+_KEYED_SECRET = re.compile(
+    r"(?i)(authorization|x-operator-token|api[_-]?key|key|token)"
+    r"([\"']?\s*[:=]\s*[\"']?)(?:(?:bearer|basic)\s+)?([^\s\"'&,]+)"
 )
+_GOOGLE_KEY = re.compile(r"AIza[0-9A-Za-z_\-]{20,}")
+_known_secrets: tuple[str, ...] = ()
 
 
 def redact(text: str) -> str:
-    """Mask anything that looks like a credential before it reaches a log line."""
-    text = _SECRET_PATTERNS[0].sub(lambda m: f"{m.group(1)}{m.group(2)}[REDACTED]", text)
-    return _SECRET_PATTERNS[1].sub("[REDACTED]", text)
+    """Mask credentials before they reach a log line: configured secret values verbatim,
+    ``key=...`` / ``Authorization: [Bearer] ...`` shapes, and Google API key patterns."""
+    for secret in _known_secrets:
+        text = text.replace(secret, "[REDACTED]")
+    text = _KEYED_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}[REDACTED]", text)
+    return _GOOGLE_KEY.sub("[REDACTED]", text)
 
 
 class JsonFormatter(logging.Formatter):
@@ -57,7 +61,9 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload)
 
 
-def configure_logging(level: str) -> None:
+def configure_logging(level: str, secrets_to_mask: tuple[str, ...] = ()) -> None:
+    global _known_secrets  # noqa: PLW0603 - process-wide log redaction list, set once at startup
+    _known_secrets = tuple(sorted(secrets_to_mask, key=len, reverse=True))
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter())
     root = logging.getLogger()
@@ -67,21 +73,23 @@ def configure_logging(level: str) -> None:
 
 
 def content_security_policy(settings: Settings, nonce: str) -> str:
-    cdn = settings.leaflet_cdn_origin
-    return "; ".join(
-        [
-            "default-src 'self'",
-            f"script-src 'self' 'nonce-{nonce}' {cdn}",
-            f"style-src 'self' {cdn}",
-            f"img-src 'self' data: https://{settings.tile_host}",
-            "connect-src 'self'",
-            "font-src 'self'",
-            "object-src 'none'",
-            "base-uri 'none'",
-            "form-action 'self'",
-            "frame-ancestors 'none'",
-        ]
-    )
+    # Path-scoped source: only the pinned Leaflet directory, not the whole CDN host.
+    cdn = settings.leaflet_cdn_base.rstrip("/") + "/"
+    directives = [
+        "default-src 'self'",
+        f"script-src 'self' 'nonce-{nonce}' {cdn}",
+        f"style-src 'self' {cdn}",
+        f"img-src 'self' data: https://{settings.tile_host}",
+        "connect-src 'self'",
+        "font-src 'self'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+    ]
+    if settings.enable_hsts:
+        directives.append("upgrade-insecure-requests")
+    return "; ".join(directives)
 
 
 def client_ip(scope: Scope, trust_proxy: bool) -> str:
@@ -93,6 +101,21 @@ def client_ip(scope: Scope, trust_proxy: bool) -> str:
                 return hops[-1].strip()[:64]
     client = scope.get("client")
     return str(client[0]) if client else "unknown"
+
+
+def path_is_api(path: str) -> bool:
+    return path.startswith("/api/")
+
+
+def rate_key(ip: str) -> str:
+    """IPv6 clients are keyed by their /64 (one subscriber usually owns the whole /64)."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip[:64]
+    if addr.version == 6:
+        return str(ipaddress.ip_network(f"{addr}/64", strict=False))
+    return str(addr)
 
 
 class _BodyTooLargeError(Exception):
@@ -121,9 +144,11 @@ class SecurityMiddleware:
     def __init__(self, app: ASGIApp, settings: Settings) -> None:
         self.app = app
         self.settings = settings
-        self.limiter = KeyedRateLimiter(
+        self.write_limiter = KeyedRateLimiter(
             per_minute=settings.rate_limit_per_minute, burst=settings.rate_limit_burst
         )
+        reads = settings.read_rate_limit_per_minute
+        self.read_limiter = KeyedRateLimiter(per_minute=reads, burst=max(10, reads // 4))
 
     def _headers(self, path: str, nonce: str, correlation_id: str) -> list[tuple[bytes, bytes]]:
         h = [
@@ -133,6 +158,7 @@ class SecurityMiddleware:
             (b"x-frame-options", b"DENY"),
             (b"permissions-policy", b"geolocation=(), camera=(), microphone=(), payment=(), usb=()"),
             (b"cross-origin-opener-policy", b"same-origin"),
+            (b"cross-origin-resource-policy", b"same-origin"),
             (b"x-request-id", correlation_id.encode()),
         ]
         if self.settings.enable_hsts:
@@ -176,7 +202,7 @@ class SecurityMiddleware:
                 extra={
                     "correlation_id": correlation_id,
                     "method": scope["method"],
-                    "path": path,
+                    "path": path[:200],
                     "status": status_holder["status"],
                     "duration_ms": round((time.perf_counter() - started) * 1000, 1),
                 },
@@ -188,9 +214,9 @@ class SecurityMiddleware:
             if name == b"content-length" and value.isdigit() and int(value) > limit:
                 await _send_json(send, 413, {"error": "payload_too_large"}, [])
                 return
-        if scope["method"] == "POST" and not self.limiter.allow(
-            client_ip(scope, self.settings.trust_proxy_headers)
-        ):
+        key = rate_key(client_ip(scope, self.settings.trust_proxy_headers))
+        limiter = self.write_limiter if scope["method"] == "POST" else self.read_limiter
+        if path_is_api(scope["path"]) and not limiter.allow(key):
             await _send_json(send, 429, {"error": "rate_limited"}, [(b"retry-after", b"60")])
             return
 

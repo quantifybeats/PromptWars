@@ -27,12 +27,15 @@ WORKDIR /app
 # Only the lockfile inputs are bind-mounted, so this (slow) layer is rebuilt only when the
 # dependencies change. --frozen: install exactly uv.lock and fail rather than re-resolve.
 # --no-dev: pytest/ruff/mypy/playwright never reach the image. The cache mount keeps wheels
-# between local builds without leaving them in any layer.
+# between local builds without leaving them in any layer. Afterwards the bundled test suites of
+# pandas (pulled in by OR-Tools) and numpy are deleted: dead weight at runtime.
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
     --mount=type=bind,source=.python-version,target=.python-version \
-    uv sync --frozen --no-dev --no-install-project
+    uv sync --frozen --no-dev --no-install-project \
+    && rm -rf /app/.venv/lib/python3.12/site-packages/pandas/tests \
+    && find /app/.venv/lib/python3.12/site-packages/numpy -type d -name tests -prune -exec rm -rf {} +
 
 # --- Stage 2: runtime ----------------------------------------------------------------------------
 FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS runtime

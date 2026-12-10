@@ -9,24 +9,25 @@ const MAX_NOTES = 500;
 
 const $ = (id) => document.getElementById(id);
 
-/** Server field path (e.g. "location.lat", "items.WATER") -> input id. */
-function fieldId(path) {
+/** Server field path (e.g. "location.lat", "items.WATER") -> input ids ([] = form-level). */
+function fieldIds(path) {
   const p = String(path || "").replace(/^body\./, "");
-  if (p === "location.lat" || p === "lat") return "f-lat";
-  if (p === "location.lng" || p === "lng") return "f-lng";
-  if (p === "location") return "f-lat";
+  if (p === "location.lat" || p === "lat") return ["f-lat"];
+  if (p === "location.lng" || p === "lng") return ["f-lng"];
+  if (p === "location") return ["f-lat", "f-lng"]; // e.g. "outside the operating region"
   if (p.startsWith("items")) {
     const code = p.split(".")[1];
-    return ITEMS.includes(code) ? `f-item-${code}` : "f-item-WATER";
+    return [ITEMS.includes(code) ? `f-item-${code}` : "f-item-WATER"];
   }
-  return { priority: "f-priority", deadline_hours: "f-deadline", notes: "f-notes" }[p] || null;
+  const id = { priority: "f-priority", deadline_hours: "f-deadline", notes: "f-notes" }[p];
+  return id ? [id] : [];
 }
 
 function labelOf(id) {
   return document.querySelector(`label[for="${id}"]`)?.textContent.trim() || "Request";
 }
 
-export function initForm({ announce, log, onDispatched }) {
+export function initForm({ announce, log, onDispatched, region }) {
   const form = $("request-form");
   const summary = $("error-summary");
   const list = $("error-list");
@@ -36,6 +37,11 @@ export function initForm({ announce, log, onDispatched }) {
   let busy = false;
   let idemKey = null; // reused only when a previous attempt got no response (safe retry)
   let countTimer;
+
+  // Any edit makes it a new submission, so a stale key can never replay an old result.
+  form.addEventListener("input", () => {
+    idemKey = null;
+  });
 
   // Character counter: visible text updates live; screen readers get a debounced update.
   notes.addEventListener("input", () => {
@@ -108,6 +114,14 @@ export function initForm({ announce, log, onDispatched }) {
     if (lng === null || !Number.isFinite(lng) || lng < -180 || lng > 180) {
       errors.push({ id: "f-lng", message: "enter a longitude between -180 and 180" });
     }
+    // Mirrors the server's operating-region check (region = [[minLat, minLng], [maxLat, maxLng]]).
+    if (region && !errors.length) {
+      const [[minLat, minLng], [maxLat, maxLng]] = region;
+      if (lat < minLat || lat > maxLat || lng < minLng || lng > maxLng) {
+        const message = `outside the operating region (latitude ${minLat} to ${maxLat}, longitude ${minLng} to ${maxLng})`;
+        errors.push({ id: "f-lat", message }, { id: "f-lng", message });
+      }
+    }
     const items = {};
     for (const code of ITEMS) {
       const id = `f-item-${code}`;
@@ -158,7 +172,7 @@ export function initForm({ announce, log, onDispatched }) {
       body,
       headers: { "Idempotency-Key": idemKey },
     });
-    if (res.status !== 0) idemKey = null;
+    if (res.status !== 0) idemKey = null; // got an answer (incl. idempotency_conflict): next try is new
     busy = false;
     btn.removeAttribute("aria-disabled");
 
@@ -167,7 +181,13 @@ export function initForm({ announce, log, onDispatched }) {
       return;
     }
     if (res.status === 422 && Array.isArray(res.data?.detail)) {
-      showErrors(res.data.detail.map((d) => ({ id: fieldId(d.field), message: String(d.message || "invalid") })));
+      showErrors(
+        res.data.detail.flatMap((d) => {
+          const ids = fieldIds(d.field);
+          const message = String(d.message || "invalid");
+          return ids.length ? ids.map((id) => ({ id, message })) : [{ id: null, message: `${d.field}: ${message}` }];
+        }),
+      );
     } else {
       showErrors([{ id: null, message: errorMessage(res) }]);
     }

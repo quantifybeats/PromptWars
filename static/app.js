@@ -12,13 +12,16 @@ const LOG_LIMIT = 20;
 let state = null; // last /api/state payload
 let paused = false;
 let pollTimer = null;
+let pollDelay = cfg.pollMs || 10000; // doubled on 429 (cap 60 s), reset on success
+const MAX_POLL_MS = 60000;
 
 // --- Announcements --------------------------------------------------------------------------
 
 /** Add a line to the visible (non-live) activity log. */
 function log(text) {
   const list = $("activity-log");
-  list.prepend(el("li", {}, el("time", {}, fmtTime(new Date().toISOString())), ` ${text}`));
+  const now = new Date().toISOString();
+  list.prepend(el("li", {}, el("time", { datetime: now }, fmtTime(now)), ` ${text}`));
   while (list.children.length > LOG_LIMIT) list.lastElementChild.remove();
 }
 
@@ -34,7 +37,11 @@ function announce(text) {
 
 /** Assertive alert: ONLY for new hazards / holds affecting active routes. */
 function alertHazard(text) {
-  $("hazard-alert").textContent = text;
+  const region = $("hazard-alert");
+  region.textContent = "";
+  setTimeout(() => {
+    region.textContent = text;
+  }, 100);
   log(text);
 }
 
@@ -105,6 +112,7 @@ let queue = Promise.resolve();
 function refresh(tick = null, lead = "") {
   queue = queue.then(async () => {
     const res = await api("/api/state");
+    pollDelay = res.status === 429 ? Math.min(pollDelay * 2, MAX_POLL_MS) : res.ok ? cfg.pollMs || 10000 : pollDelay;
     if (!res.ok || !res.data) {
       $("last-updated").textContent = `Could not refresh: ${errorMessage(res)}`;
       if (lead) announce(lead);
@@ -115,7 +123,9 @@ function refresh(tick = null, lead = "") {
     state = next;
     render(next);
     if (urgent.length) alertHazard(`Hazard alert: ${urgent.join(" ")}`);
-    if (lead || polite.length) announce([lead, ...polite].filter(Boolean).join(" "));
+    // After a user action, its own summary is enough; background changes are announced otherwise.
+    if (lead) announce(lead);
+    else if (polite.length) announce(polite.join(" "));
   }).catch((err) => console.error("refresh failed", err)); // keep the queue alive
   return queue;
 }
@@ -128,7 +138,7 @@ function schedule() {
     pollTimer = setTimeout(async () => {
       await refresh();
       schedule();
-    }, cfg.pollMs || 10000);
+    }, pollDelay);
   }
 }
 
@@ -147,6 +157,12 @@ $("pause-btn").addEventListener("click", (e) => {
   else refresh().then(schedule);
 });
 
+/** X-Operator-Token header when the operator typed one (kept in memory only, never stored). */
+function operatorHeaders() {
+  const token = $("f-token")?.value.trim();
+  return token ? { "X-Operator-Token": token } : {};
+}
+
 // --- Human approval -----------------------------------------------------------------------------
 
 $("orders-table").addEventListener("click", async (e) => {
@@ -154,10 +170,9 @@ $("orders-table").addEventListener("click", async (e) => {
   if (!btn || btn.getAttribute("aria-disabled") === "true") return;
   const { action, id } = btn.dataset;
   btn.setAttribute("aria-disabled", "true");
-  const token = $("f-token")?.value.trim();
   const res = await api(`/api/orders/${encodeURIComponent(id)}/${action}`, {
     method: "POST",
-    headers: token ? { "X-Operator-Token": token } : {},
+    headers: operatorHeaders(),
   });
   btn.removeAttribute("aria-disabled");
   const message = res.ok
@@ -178,7 +193,7 @@ $("tick-btn")?.addEventListener("click", async (e) => {
   const btn = e.currentTarget;
   if (!cfg.simulationMode || btn.getAttribute("aria-disabled") === "true") return;
   btn.setAttribute("aria-disabled", "true");
-  const res = await api("/api/simulate/tick", { method: "POST" });
+  const res = await api("/api/simulate/tick", { method: "POST", headers: operatorHeaders() });
   btn.removeAttribute("aria-disabled");
   if (!res.ok || !res.data) {
     announce(`Simulation not advanced. ${errorMessage(res)}`);
@@ -199,10 +214,17 @@ $("tick-btn")?.addEventListener("click", async (e) => {
 const form = initForm({
   announce,
   log,
+  region: cfg.regionBounds,
   async onDispatched(result) {
     const orders = result.orders || [];
     const pending = orders.filter((o) => o.status === "PENDING_HUMAN_APPROVAL").length;
     const shortages = Object.entries(result.shortages || {}).map(([k, v]) => `${k.toLowerCase()} ${v}`);
+    // The rationale may echo user text via the LLM: textContent only, labelled, and kept apart
+    // from the deterministic orders table that operators decide from.
+    const source = result.rationale_source === "llm" ? "AI-generated summary" : "Automatic summary";
+    $("rationale-source").textContent = source;
+    $("rationale-text").textContent = result.rationale || "";
+    $("rationale").hidden = false;
     // Render first (inside refresh) so the new Approve buttons exist when the message is read.
     await refresh(
       null,
@@ -210,12 +232,8 @@ const form = initForm({
         orders.length - pending
       } dispatched, ${pending} awaiting approval.${
         shortages.length ? ` Short of ${shortages.join(", ")}.` : ""
-      } Rationale: ${result.rationale || "none"}`,
+      } ${source}: ${result.rationale || "none"}`,
     );
-    $("rationale-text").textContent = result.rationale || "";
-    $("rationale-source").textContent =
-      result.rationale_source === "llm" ? "Written by the AI coordinator." : "Generated from a template.";
-    $("rationale").hidden = false;
   },
 });
 
