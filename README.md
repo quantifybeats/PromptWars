@@ -202,5 +202,8 @@ Routing by [openrouteservice](https://openrouteservice.org/) (HeiGIT) ·
   links/markup, length-capped and labelled “AI-generated”, but an operator could still be misled by it.
 * **ORS quota numbers are not re-verified**; the Firestore emulator test is skipped unless
   `FIRESTORE_EMULATOR_HOST` is set; the ORS 429 fixture is hand-written.
+* **Deploy path not exercised against real GCP** (scripts only, by rule). On a Starter Tier project
+  service-account creation and Cloud Build may be unavailable: use `STARTER_TIER=true` and/or deploy a
+  locally built image with `IMAGE=…`. Check memory (512 MiB) after the first deploy.
 * Weather cells (0.2°, ~460 km²) exceed ORS's 200 km² avoid-polygon limit, so storms usually use the
   alternatives branch; `WEATHER_GRID_STEP_DEG=0.1` makes avoid-polygons usable.

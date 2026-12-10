@@ -12,7 +12,7 @@
 #   ORS_API_KEY     openrouteservice key
 #   OPERATOR_TOKEN  bearer token for operator approval endpoints (>= 32 chars)
 # Optional:
-#   REGION=us-central1  SERVICE_NAME=reliefswarm  MAX_INSTANCES=2  GEMINI_MODEL=<model id>
+#   REGION=us-central1  SERVICE_NAME=reliefswarm  MAX_INSTANCES=1  GEMINI_MODEL=<model id>
 #   CORS_EXTRA_ORIGINS=https://a.example,https://b.example   (added to the service URL)
 #   IMAGE=<region>-docker.pkg.dev/<project>/<repo>/reliefswarm:<tag>
 #         deploy a pre-built image instead of building from source with Cloud Build
@@ -22,7 +22,7 @@
 # Why `--source .`: one command, no local Docker, and the build runs on Google's builders from the
 # same Dockerfile CI verifies; .dockerignore keeps the upload to app/, static/, templates/ and the
 # lockfile. Cloud Run's free tier (2 M requests, 180k vCPU-s, 360k GiB-s per month) is protected by
-# scale-to-zero (--min-instances 0) and a hard cap of MAX_INSTANCES (default 2).
+# scale-to-zero (--min-instances 0) and a hard cap of MAX_INSTANCES (default 1, see below).
 #
 # Secrets handling: values go into a mktemp file (mode 600, removed on exit by a trap) passed with
 # --env-vars-file, so they never appear in argv (`ps`), shell history or logs. They are stored as
@@ -36,7 +36,13 @@ umask 077
 
 readonly SERVICE="${SERVICE_NAME:-reliefswarm}"
 readonly REGION="${REGION:-us-central1}"
-readonly MAX_INSTANCES="${MAX_INSTANCES:-2}"
+# Default 1 instance ON PURPOSE (override only after the fix below): order approve/reject state
+# transitions, the dispatch commit lock and the rate limiters live in process memory. With more
+# than one instance, two instances could both approve/dispatch the same order and each would
+# enforce its own rate limit. Running >1 instance first needs Firestore transactions with a
+# precondition on the order status (e.g. only PENDING_HUMAN_APPROVAL -> APPROVED) for every
+# state transition.
+readonly MAX_INSTANCES="${MAX_INSTANCES:-1}"
 readonly RUNTIME_SA_NAME="reliefswarm-run"
 readonly RUNTIME_ROLES=("roles/datastore.user")  # Firestore read/write only; nothing else
 
