@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Protocol, runtime_checkable
+from typing import NamedTuple, Protocol, runtime_checkable
 
 from shapely import Polygon
 
@@ -46,6 +46,15 @@ class RouteProvider(Protocol):
         ...
 
 
+class StateSnapshot(NamedTuple):
+    """One batched read of the operational state (named fields; still unpacks like a tuple)."""
+
+    depots: list[Depot]
+    vehicles: list[Vehicle]
+    orders: list[DispatchOrder]
+    hazards: list[HazardZone]
+
+
 class WeatherUnavailableError(RuntimeError):
     """The weather provider could not answer (network, quota, malformed payload)."""
 
@@ -60,10 +69,9 @@ class ConflictError(RuntimeError):
 
 @runtime_checkable
 class Repository(Protocol):
-    async def load_state(
-        self,
-    ) -> tuple[list[Depot], list[Vehicle], list[DispatchOrder], list[HazardZone]]:
-        """Single batched read of everything the UI and planner need."""
+    async def load_state(self, orders_limit: int | None = None) -> StateSnapshot:
+        """Concurrent read of everything the UI and planner need. ``orders_limit`` keeps only the
+        newest N orders (the dashboard); planners pass ``None`` because they need every order."""
         ...
 
     async def list_depots(self) -> list[Depot]: ...

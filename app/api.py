@@ -6,18 +6,22 @@ Run locally (simulation, no keys):  ``uv run uvicorn app.api:create_app --factor
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import json
 import re
 import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from time import monotonic
 from typing import Annotated, Any
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi import Path as PathParam
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
@@ -68,7 +72,12 @@ def create_app(
         closer = None
         if getattr(app.state, "engine", None) is None:
             if settings.simulation_mode:
-                app.state.engine, app.state.deps = build_simulation(settings)
+                llm = None
+                if settings.simulation_use_gemini and settings.google_api_key is not None:
+                    from app.services.gemini import build_gemini  # noqa: PLC0415
+
+                    llm = build_gemini(settings)
+                app.state.engine, app.state.deps = build_simulation(settings, llm=llm)
             else:  # pragma: no cover - needs real credentials; exercised by deploy smoke test
                 # Imported lazily so simulation never loads Firestore/Gemini clients.
                 from app.services.live import build_live  # noqa: PLC0415
@@ -110,7 +119,7 @@ def create_app(
             )
         )
         if not ok:
-            key = rate_key(client_ip(request.scope, settings.trust_proxy_headers))
+            key = rate_key(client_ip(request.scope))
             if not auth_failures.allow(key):
                 raise HTTPException(status_code=429, detail="rate limited")
             raise HTTPException(status_code=401, detail="operator token required")
@@ -152,24 +161,56 @@ def create_app(
             },
         )
 
-    @app.get("/api/state")
-    async def state(request: Request) -> dict[str, Any]:
-        """Everything the UI needs in one batched repository read."""
-        eng = get_engine(request)
-        depots, vehicles, orders, hazards = await eng.deps.repo.load_state()
+    cache: dict[str, Any] = {"version": 0, "built": -1.0, "built_version": -1, "body": b"", "etag": ""}
+
+    def changed() -> None:
+        cache["version"] += 1
+
+    async def snapshot(eng: SwarmEngine) -> tuple[bytes, str]:
+        """Serialised dashboard state, reused for ``STATE_CACHE_SECONDS`` unless something changed,
+        so many open tabs cost one repository read per window, not one per poll."""
+        if await eng.maybe_monitor() is not None:
+            changed()
+        fresh = monotonic() - cache["built"] < settings.state_cache_seconds
+        if fresh and cache["built_version"] == cache["version"]:
+            return cache["body"], cache["etag"]
+        version = cache["version"]
+        state = await eng.deps.repo.load_state(orders_limit=ORDERS_TAIL)
         audit = await eng.deps.repo.list_audit(AUDIT_TAIL)
-        orders = sorted(orders, key=lambda o: o.created_at, reverse=True)[:ORDERS_TAIL]
-        return {
+        orders = sorted(state.orders, key=lambda o: o.created_at, reverse=True)
+        body = {
             "now": eng.deps.clock.now().isoformat(),
             "simulation_mode": settings.simulation_mode,
-            "hazards": [h.model_dump(mode="json") for h in hazards],
-            "vehicles": [v.model_dump(mode="json") for v in vehicles],
-            "depots": [d.model_dump(mode="json") for d in depots],
+            "hazards": [h.model_dump(mode="json") for h in state.hazards],
+            "vehicles": [v.model_dump(mode="json") for v in state.vehicles],
+            "depots": [d.model_dump(mode="json") for d in state.depots],
             "orders": [o.model_dump(mode="json") for o in orders],
             "audit": [
                 e.model_dump(mode="json", exclude={"inputs_hash", "prev_hash"}) for e in reversed(audit)
             ],
         }
+        raw = json.dumps(body, separators=(",", ":")).encode()
+        etag = '"' + hashlib.sha256(raw).hexdigest()[:20] + '"'
+        cache.update(built=monotonic(), built_version=version, body=raw, etag=etag)
+        return raw, etag
+
+    @app.get("/api/state")
+    async def state(request: Request) -> Response:
+        """Everything the UI needs; ``ETag``/``If-None-Match`` makes unchanged polls ~0 bytes."""
+        raw, etag = await snapshot(get_engine(request))
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers={"ETag": etag})
+        return Response(raw, media_type="application/json", headers={"ETag": etag})
+
+    @app.post("/api/fleet/refresh")
+    async def refresh(
+        request: Request, x_operator_token: Annotated[str | None, Header(max_length=256)] = None
+    ) -> dict[str, Any]:
+        """Force one monitoring step now (live: elapsed-time dead reckoning + hazard re-plan)."""
+        require_operator(request, x_operator_token)
+        report = await get_engine(request).tick()
+        changed()
+        return dataclasses.asdict(report)
 
     @app.post("/api/requests")
     async def submit(
@@ -195,8 +236,10 @@ def create_app(
             return _error(503, "busy", headers={"Retry-After": "5"})
         except TooManyPendingError:
             return _error(429, "too_many_pending", headers={"Retry-After": "60"})
-        except IdempotencyConflictError as exc:
-            return _error(409, "idempotency_conflict", message=str(exc))
+        except IdempotencyConflictError:
+            # Generic on purpose: never disclose another submission's request id.
+            return _error(409, "idempotency_conflict")
+        changed()
         return JSONResponse(result.model_dump(mode="json"))
 
     async def decide(request: Request, order_id: str, token: str | None, approve: bool) -> JSONResponse:
@@ -204,6 +247,7 @@ def create_app(
         eng = get_engine(request)
         try:
             order = await (eng.approve if approve else eng.reject)(order_id, actor="operator")
+            changed()
         except OrderNotFoundError:
             return _error(404, "not_found")
         except OrderStateError as exc:
@@ -233,7 +277,9 @@ def create_app(
         if not settings.simulation_mode:
             raise HTTPException(status_code=404, detail="not found")
         require_operator(request, x_operator_token)
-        return dataclasses.asdict(await get_engine(request).tick())
+        report = await get_engine(request).tick()
+        changed()
+        return dataclasses.asdict(report)
 
     @app.get("/api/metrics")
     async def metrics(request: Request) -> dict[str, Any]:
@@ -252,5 +298,6 @@ def create_app(
             allow_headers=["Content-Type", "Idempotency-Key", "X-Operator-Token"],
             max_age=600,
         )
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(SecurityMiddleware, settings=settings)
     return app

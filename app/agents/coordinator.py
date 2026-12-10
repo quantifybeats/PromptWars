@@ -5,7 +5,7 @@ Graph (built per request, so each run has its own typed blackboard)::
     START ─┬─ weather_hazard_agent ─┐
            ├─ fleet_agent ──────────┼─ gather_join ─ plan_allocation ─ routing_agent
            └─ inventory_agent ──────┘                                      │
-                                     dispatch_coordinator (LLM) ─ commit_orders
+                                     commit_orders ─ dispatch_coordinator (LLM)
 
 Everything up to ``commit_orders`` is deterministic. ``dispatch_coordinator`` is the
 only LLM agent: one budgeted Gemini call that *explains* the already-committed plan.
@@ -14,6 +14,7 @@ only LLM agent: one budgeted Gemini call that *explains* the already-committed p
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 from google.adk import Workflow
@@ -30,6 +31,7 @@ from app.agents.gather import FleetAgent, InventoryAgent, WeatherHazardAgent
 from app.agents.llm import SYSTEM_INSTRUCTION, GuardedLlm, build_prompt, template_rationale
 from app.agents.routing_agent import RoutingAgent
 from app.models import (
+    AgentStep,
     DispatchOrder,
     DispatchResult,
     OrderStatus,
@@ -198,7 +200,10 @@ async def run_dispatch(deps: SwarmDeps, request: ReliefRequest) -> DispatchResul
     board = DispatchBoard(request=request, now=deps.clock.now())
     model = GuardedLlm(
         model=s.gemini_model,
-        inner=deps.llm,
+        # Over the global budget -> template rationale; dispatch itself is never throttled by it.
+        inner=deps.llm
+        if deps.llm is not None and deps.llm_budget and deps.llm_budget.try_acquire()
+        else None,
         max_calls=s.max_llm_calls_per_request,
         timeout_s=s.llm_timeout_seconds,
         max_retries=s.llm_max_retries,
@@ -212,12 +217,17 @@ async def run_dispatch(deps: SwarmDeps, request: ReliefRequest) -> DispatchResul
     trigger = types.Content(role="user", parts=[types.Part(text=f"Dispatch relief request {request.id}")])
 
     reply = ""
+    trace: list[AgentStep] = []
     async for event in runner.run_async(
         user_id=ACTOR,
         session_id=session.id,
         new_message=trigger,
         run_config=RunConfig(max_llm_calls=s.max_llm_calls_per_request),
     ):
+        output = getattr(event, "output", None)
+        if output is not None and event.author:
+            text = output if isinstance(output, str) else json.dumps(output, default=str, sort_keys=True)
+            trace.append(AgentStep(author=event.author[:64], output=text[:200]))
         if event.author == "dispatch_coordinator" and event.content and event.content.parts:
             reply = "".join(p.text or "" for p in event.content.parts)
     try:
@@ -239,4 +249,5 @@ async def run_dispatch(deps: SwarmDeps, request: ReliefRequest) -> DispatchResul
         rationale=rationale,
         rationale_source=source,
         llm_calls=model.calls,
+        agent_trace=tuple(trace),
     )

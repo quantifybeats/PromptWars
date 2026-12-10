@@ -1,14 +1,18 @@
 # ReliefSwarm — autonomous emergency-response & supply-logistics swarm
 
 **ReliefSwarm** coordinates essential supply distribution during disasters with a network of
-specialised agents built on **Google ADK**. The **WeatherHazardAgent** *monitors weather*
+specialised **Google ADK** agents — deterministic agents that do the deciding, plus one LLM agent
+that explains (see *Deviations* for why the LLM decides nothing numeric). The **WeatherHazardAgent** *monitors weather*
 (Open-Meteo grid → hazard polygons), the **FleetAgent** tracks *vehicle locations*, the
 **InventoryAgent** *identifies available supplies* per depot, the **RoutingAgent** *determines
 safe delivery routes* (openrouteservice + a shapely safety net), and the **DispatchCoordinator**
 *autonomously coordinates relief orders*: **Google OR-Tools** allocates stock (min-cost flow)
 and assigns trucks (CVRPTW), a deterministic **guardrail** decides what may dispatch without a
-human, and **one Gemini call** explains the decision. A re-planning loop re-routes only the
-trucks whose remaining path is crossed by a new hazard — or holds them and asks a human.
+human, and **one Gemini call** explains the decision. A monitoring heartbeat (live: at most every
+`MONITOR_INTERVAL_SECONDS`, driven by dashboard polls or `POST /api/fleet/refresh`; simulation:
+**Advance simulation**) refreshes weather, advances trucks, expires stale pending orders and
+re-routes only the trucks whose remaining path is crossed by a new hazard — or holds them and asks
+a human. Every response carries the ADK `agent_trace` (which agent did what).
 Every decision lands in a **hash-chained audit log**. The whole demo runs offline with zero keys.
 
 > Demo region: coastal Odisha, India (cyclone-prone). Stock levels and fleet are synthetic.
@@ -40,7 +44,7 @@ Non-Google services (same `Protocol` interfaces, each with an offline mock):
 | **Efficiency** | One Gemini call per request (0 in simulation); TTL caches + single-flight for Open-Meteo/ORS; ORS outbound token bucket; hazard index merged/buffered/prepared once per request; OR-Tools in a worker thread with time limits; re-routing only for trucks whose *remaining* path is hit; UI polls only while visible. Counters: `GET /api/metrics` |
 | **Testing** | 194 offline tests + 9 browser a11y tests; 97 % branch coverage on `app/tools`, `app/agents`, `app/models.py` (gate: 85 %); scenario tests for storm → re-route / hold → approve; Gemini 429/503/timeout/garbage fallbacks; adapter tests against recorded fixtures via `httpx.MockTransport` |
 | **Accessibility** | WCAG 2.2 AA: landmarks, skip links, labelled form with linked errors + focused error summary, polite/assertive live regions, keyboard-operable map with a table alternative, symbol+text status, both themes ≥ 4.5:1, 320 px reflow, reduced motion. `pytest -m a11y`: axe 0 serious/critical (light + dark) and a keyboard-only submit → approve flow |
-| **Alignment** | Each problem-statement verb maps to one agent (first paragraph); safe-routing rule and human-approval guardrail are explicit, tested code paths |
+| **Alignment** | Each problem-statement verb maps to running code in a named ADK agent (first paragraph), visible per request in `agent_trace`; live monitoring heartbeat re-plans without a request; safe-routing rule and human-approval guardrail are explicit, tested code paths |
 | **Google services** | ADK `Workflow` + `LlmAgent`, Gemini, OR-Tools (two solvers), Firestore transactions, Cloud Run — see table above |
 
 ## How it works
@@ -143,15 +147,19 @@ GCP_PROJECT=my-project GOOGLE_API_KEY=… ORS_API_KEY=… OPERATOR_TOKEN=… ./d
   route exists, a vehicle is assigned, the request's allocated units ≤ `AUTO_APPROVE_MAX_UNITS`
   (whole request, so splitting across trucks cannot bypass it) and the route keeps
   > `HAZARD_BUFFER_KM` from every hazard. Everything else → `PENDING_HUMAN_APPROVAL`.
-* **Human approval re-checks safety**: approving a held order re-plans with current hazards; a
+* **Human approval re-checks safety**: approving a held order re-plans against freshly sampled weather (cached), not stored zones; a
   human can waive thresholds, never safety (`APPROVE_BLOCKED` is audited).
 * **Audit**: every event stores SHA-256 of the previous one ([app/tools/audit.py](app/tools/audit.py));
   `verify_chain` pinpoints the first tampered/deleted event.
 * **Failure behaviour**: Gemini down/slow/garbage → template rationale, dispatch unaffected.
   Routing provider down → `NO_SAFE_ROUTE` → human. Stock race → order held, never oversold.
-* **Prompt injection**: user `notes` go only inside an escaped `<dispatch_data>` JSON block, the
-  system instruction marks it untrusted, the coordinator has an empty tool allowlist, replies
-  must validate against `Rationale` and are only ever displayed.
+* **Prompt injection / PII**: requester free text (`notes`) is **never sent to Gemini** — the prompt is
+  built only from decided, code-generated data inside an escaped `<dispatch_data>` block. The
+  coordinator also has an empty tool allowlist, replies must validate against `Rationale`, are
+  stripped of links/markup and only ever displayed.
+* **Abuse limits**: pending orders expire after `PENDING_TTL_HOURS` (stock released), a global
+  `MAX_PENDING_ORDERS` cap, `MAX_CONCURRENT_DISPATCHES` (503 when full), and a global
+  `LLM_REQUESTS_PER_MINUTE` budget for Gemini.
 
 ## Cost & quota
 
@@ -162,7 +170,7 @@ Everything defaults to **zero cost**: simulation mode makes no external call at 
 | Gemini (AI Studio key) | free tier, rate-limited | exactly 1 call per relief request (`MAX_LLM_CALLS_PER_REQUEST`, also enforced by ADK `RunConfig.max_llm_calls`); one overall timeout; template fallback; no re-plan ever calls the LLM |
 | openrouteservice | Standard plan (2000 directions/day, 40/min — *not re-verified*) | outbound token bucket at `ORS_REQUESTS_PER_MINUTE`; 30-min TTL cache on rounded coordinates + single-flight; only chosen legs are routed (planning uses haversine × road factor) |
 | Open-Meteo | < 10,000 calls/day (each location counts) | ~120 grid points per refresh × cache TTL 30 min ⇒ ≤ ~5,800/day worst case |
-| Firestore | 50k reads / 20k writes per day | one batched `load_state` per screen refresh; writes only on decisions |
+| Firestore | 50k reads / 20k writes per day | `/api/state` is one cached snapshot per `STATE_CACHE_SECONDS` window (shared by all tabs, invalidated on writes, `ETag`/304), reading only the newest 200 orders; writes only on decisions |
 | Cloud Run | 2M requests/month | scale to zero, `--max-instances 1` default |
 
 Watch real usage at `GET /api/metrics` (service × ok/hit/miss/error/fallback).
@@ -198,8 +206,14 @@ Routing by [openrouteservice](https://openrouteservice.org/) (HeiGIT) ·
   real deployment.
 * **Simulation with no `OPERATOR_TOKEN` leaves approve/reject open** — only simulated stock can move;
   live mode refuses to start without a ≥ 32-character token.
-* **The Gemini summary can be steered by request notes.** It never affects decisions, is stripped of
-  links/markup, length-capped and labelled “AI-generated”, but an operator could still be misled by it.
+* **Monitoring runs only while someone is watching** (Cloud Run scales to zero): the heartbeat is
+  driven by dashboard polls or `POST /api/fleet/refresh`. A free external pinger, or Cloud Scheduler
+  (needs billing), can call the refresh endpoint for unattended operation.
+* **Truck positions are dead-reckoned** along the planned route at `VEHICLE_SPEED_KMH`; there is no
+  GPS telemetry intake yet.
+* **Request priority** is recorded and explained but does not yet weight allocation or truck choice.
+* **Optional real Gemini in simulation**: `SIMULATION_USE_GEMINI=true` + `GOOGLE_API_KEY` makes the
+  otherwise-offline demo call Gemini for the rationale (off by default).
 * **ORS quota numbers are not re-verified**; the Firestore emulator test is skipped unless
   `FIRESTORE_EMULATOR_HOST` is set; the ORS 429 fixture is hand-written.
 * **Deploy path not exercised against real GCP** (scripts only, by rule). On a Starter Tier project

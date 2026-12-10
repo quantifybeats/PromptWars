@@ -56,9 +56,28 @@ class JsonFormatter(logging.Formatter):
         for key in ("correlation_id", "method", "path", "status", "duration_ms"):
             if hasattr(record, key):
                 payload[key] = getattr(record, key)
+        trace = getattr(record, "trace", None)
+        if trace:
+            payload[CLOUD_TRACE_FIELD] = trace  # groups log lines under the request in Cloud Logging
         if record.exc_info:
             payload["exception"] = redact(self.formatException(record.exc_info))
         return json.dumps(payload)
+
+
+CLOUD_TRACE_FIELD = "logging.googleapis.com/trace"
+_TRACE_ID = re.compile(r"^[0-9a-f]{32}$")
+
+
+def cloud_trace(scope: Scope, project: str | None) -> str | None:
+    """``projects/P/traces/T`` from Cloud Run's ``X-Cloud-Trace-Context: T/SPAN;o=1`` header."""
+    if not project:
+        return None
+    for name, value in scope.get("headers", []):
+        if name == b"x-cloud-trace-context":
+            trace_id = bytes(value).decode("latin-1").split("/", 1)[0].lower()
+            if _TRACE_ID.fullmatch(trace_id):
+                return f"projects/{project}/traces/{trace_id}"
+    return None
 
 
 def configure_logging(level: str, secrets_to_mask: tuple[str, ...] = ()) -> None:
@@ -73,8 +92,7 @@ def configure_logging(level: str, secrets_to_mask: tuple[str, ...] = ()) -> None
 
 
 def content_security_policy(settings: Settings, nonce: str) -> str:
-    # Path-scoped source: only the pinned Leaflet directory, not the whole CDN host.
-    cdn = settings.leaflet_cdn_base.rstrip("/") + "/"
+    cdn = settings.leaflet_csp_source
     directives = [
         "default-src 'self'",
         f"script-src 'self' 'nonce-{nonce}' {cdn}",
@@ -92,13 +110,10 @@ def content_security_policy(settings: Settings, nonce: str) -> str:
     return "; ".join(directives)
 
 
-def client_ip(scope: Scope, trust_proxy: bool) -> str:
-    if trust_proxy:
-        for name, value in scope.get("headers", []):
-            if name == b"x-forwarded-for":
-                # Right-most hop is appended by the trusted front end; earlier hops are client-supplied.
-                hops = bytes(value).decode("latin-1").split(",")
-                return hops[-1].strip()[:64]
+def client_ip(scope: Scope) -> str:
+    """The peer address as resolved by uvicorn ``--proxy-headers`` (it trusts only the
+    ``FORWARDED_ALLOW_IPS`` front end and takes the first untrusted hop from the right).
+    The app never parses ``X-Forwarded-For`` itself, so the two layers cannot disagree."""
     client = scope.get("client")
     return str(client[0]) if client else "unknown"
 
@@ -181,7 +196,8 @@ class SecurityMiddleware:
         scope["state"]["correlation_id"] = correlation_id
         path: str = scope["path"]
         extra = self._headers(path, nonce, correlation_id)
-        status_holder = {"status": 500, "started": False}
+        trace = cloud_trace(scope, self.settings.gcp_project)
+        status_holder: dict[str, Any] = {"status": 500, "started": False, "trace": trace}
 
         async def send_wrapped(message: Message) -> None:
             if message["type"] == "http.response.start":
@@ -205,6 +221,7 @@ class SecurityMiddleware:
                     "path": path[:200],
                     "status": status_holder["status"],
                     "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+                    "trace": trace,
                 },
             )
 
@@ -214,7 +231,7 @@ class SecurityMiddleware:
             if name == b"content-length" and value.isdigit() and int(value) > limit:
                 await _send_json(send, 413, {"error": "payload_too_large"}, [])
                 return
-        key = rate_key(client_ip(scope, self.settings.trust_proxy_headers))
+        key = rate_key(client_ip(scope))
         limiter = self.write_limiter if scope["method"] == "POST" else self.read_limiter
         if path_is_api(scope["path"]) and not limiter.allow(key):
             await _send_json(send, 429, {"error": "rate_limited"}, [(b"retry-after", b"60")])
@@ -238,6 +255,6 @@ class SecurityMiddleware:
         except Exception:
             # Details stay server-side; the client gets a generic body + the correlation ID.
             cid = scope["state"]["correlation_id"]
-            log.exception("unhandled error", extra={"correlation_id": cid})
+            log.exception("unhandled error", extra={"correlation_id": cid, "trace": state.get("trace")})
             if not state["started"]:
                 await _send_json(send, 500, {"error": "internal_error", "correlation_id": cid}, [])

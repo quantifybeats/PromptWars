@@ -24,6 +24,7 @@ from app.models import (
 from app.services.audit_log import AuditLog
 from app.services.metrics import Metrics
 from app.services.protocols import Clock, Repository, RouteProvider, WeatherProvider
+from app.services.ratelimit import TokenBucket
 from app.tools.allocation import AllocationResult
 from app.tools.geo import LocalProjection
 from app.tools.guardrail import GuardrailPolicy
@@ -46,6 +47,15 @@ class SwarmDeps:
     audit: AuditLog
     llm: BaseLlm | None  # None -> template rationale (simulation / no key)
     state_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    llm_budget: TokenBucket | None = None
+    """Process-wide Gemini budget (``LLM_REQUESTS_PER_MINUTE``); created from settings if omitted."""
+
+    def __post_init__(self) -> None:
+        if self.llm_budget is None:
+            per_min = self.settings.llm_requests_per_minute
+            bucket = TokenBucket(rate_per_sec=per_min / 60, capacity=per_min)
+            object.__setattr__(self, "llm_budget", bucket)  # frozen dataclass: set once at build
+
     """Serialises stock/vehicle/order commits in this process (planning and the LLM run outside it)."""
 
     @property
@@ -115,6 +125,3 @@ class DispatchBoard:
     # orders
     orders: list[DispatchOrder] = field(default_factory=list)
     shortages: dict[SupplyItem, int] = field(default_factory=dict)
-    # llm
-    llm_calls: int = 0
-    rationale: str | None = None

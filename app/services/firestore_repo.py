@@ -26,7 +26,7 @@ from pydantic import BaseModel, TypeAdapter
 
 from app.models import AuditEvent, Depot, DispatchOrder, HazardZone, SupplyItem, Vehicle
 from app.services.metrics import Metrics, Outcome
-from app.services.protocols import ConflictError
+from app.services.protocols import ConflictError, StateSnapshot
 from app.services.seed import seed_depots, seed_vehicles
 
 SERVICE = "firestore"
@@ -135,17 +135,22 @@ class FirestoreRepository:
 
     # reads -----------------------------------------------------------------------------------------
 
-    async def load_state(
-        self,
-    ) -> tuple[list[Depot], list[Vehicle], list[DispatchOrder], list[HazardZone]]:
+    async def load_state(self, orders_limit: int | None = None) -> StateSnapshot:
+        all_orders = self._db.collection(ORDERS)
+        # Dashboard: newest N only, so reads stay bounded; planners read every order.
+        orders_query = (
+            all_orders.order_by("created_at", direction=Query.DESCENDING).limit(orders_limit)
+            if orders_limit is not None
+            else all_orders
+        )
         async with self._track():
             depots, vehicles, orders, hazards = await asyncio.gather(
                 self._db.collection(DEPOTS).get(),
                 self._db.collection(VEHICLES).get(),
-                self._db.collection(ORDERS).get(),
+                orders_query.get(),
                 self._db.collection(HAZARDS).document(HAZARDS_DOC).get(),
             )
-            return (
+            return StateSnapshot(
                 [from_doc(Depot, s.to_dict()) for s in depots],
                 [from_doc(Vehicle, s.to_dict()) for s in vehicles],
                 [from_doc(DispatchOrder, s.to_dict()) for s in orders],

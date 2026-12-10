@@ -28,7 +28,7 @@
 6. `commit_orders`: guardrail → stock reservation (transaction, idempotent by order id) → persist → audit.
 7. Coordinator `LlmAgent`: one guarded Gemini call over the delimited plan; rationale audited.
 
-Re-planning (`POST /api/simulate/tick` in simulation; a scheduler in production): refresh hazards → move
+Re-planning (`POST /api/simulate/tick` in simulation; live: a heartbeat at most every `MONITOR_INTERVAL_SECONDS`, triggered by `/api/state` polls or `POST /api/fleet/refresh`): expire stale pending orders → refresh hazards → move
 trucks → for each EN_ROUTE truck test only its *remaining* path against the new index → re-route
 (`REROUTED`) or hold + escalate (`HELD`). Unaffected trucks are not touched and no LLM call is made.
 
@@ -38,7 +38,7 @@ trucks → for each EN_ROUTE truck test only its *remaining* path against the ne
 |---|---|---|---|
 | Spoofing | Unauthenticated approve/reject | `X-Operator-Token` (constant-time compare) required in live mode; demo-level control | `app/api.py` `require_operator`; `test_operator_token_enforced_when_configured` |
 | Tampering | Edit/delete audit history | SHA-256 hash chain, append-only with seq/prev-hash check | `app/tools/audit.py`; `test_tampered_event_is_detected` |
-| Tampering | Prompt injection via `notes` | Escaped delimited data block, untrusted-data system rule, empty tool allowlist, schema-validated display-only output | `app/agents/llm.py`; `test_injection_in_notes_cannot_change_decisions` |
+| Tampering | Prompt injection via `notes` | Notes are never sent to the model; prompt holds only code-generated data in an escaped delimited block; empty tool allowlist; schema-validated, sanitised, display-only output | `app/agents/llm.py`; `test_injection_in_notes_cannot_change_decisions`, `test_prompt_escapes_delimiter_in_any_string_field` |
 | Repudiation | Who approved what | Every decision audited with actor + reason + inputs hash | `engine.py` `_audit` |
 | Info disclosure | Stack traces, echoed input, keys in logs | Generic 500 + correlation ID, validation detail = field+message only, `redact()` in JSON formatter, `SecretStr` | `test_500_is_generic_and_key_never_logged` |
 | Info disclosure | SSRF via outbound calls | Fixed host allowlist (ORS, Open-Meteo, Gemini); no user-supplied URLs | `app/services/http.py` |

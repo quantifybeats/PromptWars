@@ -12,7 +12,7 @@ import asyncio
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from app.agents.coordinator import ACTOR, run_dispatch
 from app.agents.deps import SwarmDeps
@@ -107,6 +107,7 @@ class SwarmEngine:
         self._inflight: dict[str, asyncio.Task[DispatchResult]] = {}
         self._lock = deps.state_lock  # serialises state commits; planning + LLM run outside it
         self._slots = asyncio.Semaphore(deps.settings.max_concurrent_dispatches)
+        self._last_tick: datetime | None = None
 
     # --- intake -------------------------------------------------------------------------------
 
@@ -138,7 +139,7 @@ class SwarmEngine:
             raise BusyError("dispatch capacity full")
         async with self._slots:
             deps = self.deps
-            _, _, orders, _ = await deps.repo.load_state()
+            orders = (await deps.repo.load_state()).orders
             pending = sum(1 for o in orders if o.status is OrderStatus.PENDING_HUMAN_APPROVAL)
             if pending >= deps.settings.max_pending_orders:
                 raise TooManyPendingError(f"{pending} orders await approval")
@@ -182,7 +183,7 @@ class SwarmEngine:
                 await self._audit(actor, "APPROVE_BLOCKED", order, "NO_SAFE_ROUTE", "still no safe route")
                 raise OrderStateError("still no safe route; order stays pending")
             # All loads on the same truck trip move together, so approve them as one group.
-            _, _, all_orders, _ = await self.deps.repo.load_state()
+            all_orders = (await self.deps.repo.load_state()).orders
             group = [
                 o
                 for o in all_orders
@@ -192,10 +193,16 @@ class SwarmEngine:
             ]
             now = self.deps.clock.now()
             approved: list[DispatchOrder] = []
+            newly_reserved: list[str] = []
             for o in group:
                 try:
-                    await self.deps.repo.reserve_stock(o.id, o.depot_id, dict(o.items))
+                    if await self.deps.repo.reserve_stock(o.id, o.depot_id, dict(o.items)):
+                        newly_reserved.append(o.id)
                 except ConflictError as exc:
+                    # All-or-nothing: undo only what this approval reserved (commit-time
+                    # reservations of still-pending orders stay in place).
+                    for reserved_id in newly_reserved:
+                        await self.deps.repo.release_stock(reserved_id)
                     raise OrderStateError("depot no longer has the stock for this order") from exc
                 approved.append(
                     o.model_copy(
@@ -247,8 +254,44 @@ class SwarmEngine:
             await self._audit(actor, "REJECTED", updated, "REJECTED", "human rejection, stock released")
             return updated
 
+    async def _expire_pending(self, orders: list[DispatchOrder], now: datetime) -> list[DispatchOrder]:
+        """Pending orders older than ``PENDING_TTL_HOURS`` are rejected and their stock released,
+        so unattended or abusive submissions cannot lock depot stock forever."""
+        ttl = timedelta(hours=self.deps.settings.pending_ttl_hours)
+        expired = [
+            o for o in orders if o.status is OrderStatus.PENDING_HUMAN_APPROVAL and now - o.created_at > ttl
+        ]
+        if not expired:
+            return orders
+        updated = {
+            o.id: o.model_copy(
+                update={
+                    "status": OrderStatus.REJECTED,
+                    "reason": "expired awaiting approval",
+                    "updated_at": now,
+                }
+            )
+            for o in expired
+        }
+        for o in expired:
+            await self.deps.repo.release_stock(o.id)
+            await self._audit("monitor", "EXPIRED", updated[o.id], "REJECTED", "pending TTL elapsed")
+        await self.deps.repo.save_orders(list(updated.values()))
+        held = {o.vehicle_id for o in expired if o.vehicle_id}
+        vehicles = [v for v in await self.deps.repo.list_vehicles() if v.id in held]
+        await self.deps.repo.save_vehicles(
+            [
+                v.model_copy(update={"status": VehicleStatus.IDLE, "route_id": None, "progress_index": 0})
+                for v in vehicles
+                if v.status is VehicleStatus.HELD
+            ]
+        )
+        return [updated.get(o.id, o) for o in orders]
+
     async def _replan_for(self, order: DispatchOrder, vehicle: Vehicle) -> RoutePlan | None:
-        index = self.deps.hazard_index((await self.deps.repo.load_state())[3], self.deps.clock.now())
+        # Fresh weather (cached by the provider), not stored hazards: approval must never rely
+        # on zones that expired because nothing refreshed them.
+        index = self.deps.hazard_index(await get_hazards(self.deps), self.deps.clock.now())
         if order.route is not None and vehicle.status is VehicleStatus.HELD:
             stops = remaining_stops(order.route, vehicle) or [order.destination]
         else:
@@ -276,20 +319,42 @@ class SwarmEngine:
 
     # --- re-planning loop ------------------------------------------------------------------------------
 
+    async def maybe_monitor(self) -> TickReport | None:
+        """Live heartbeat: refresh weather, advance trucks by elapsed time and re-plan at most
+        once per ``MONITOR_INTERVAL_SECONDS``. Driven by UI polls (Cloud Run scales to zero, so
+        there is no always-on loop); simulation advances only on explicit ticks."""
+        if self._advance_clock is not None or self._lock.locked():
+            return None
+        last = self._last_tick
+        interval = timedelta(seconds=self.deps.settings.monitor_interval_seconds)
+        if last is not None and self.deps.clock.now() - last < interval:
+            return None
+        return await self.tick()
+
     async def tick(self) -> TickReport:
-        """One simulation step. Re-routes only vehicles whose remaining path meets a hazard."""
+        """One monitoring step. In simulation the clock jumps ``SIM_TICK_MINUTES``; live, trucks
+        advance by the real time elapsed since the last step (dead reckoning at fleet speed).
+        Expires stale pending orders and re-routes only vehicles whose remaining path meets a
+        hazard."""
         async with self._lock:
             deps = self.deps
-            minutes = deps.settings.sim_tick_minutes
             if self._advance_clock is not None:
+                minutes = float(deps.settings.sim_tick_minutes)
                 self._advance_clock(timedelta(minutes=minutes))
-            now = deps.clock.now()
+                now = deps.clock.now()
+            else:
+                now = deps.clock.now()
+                elapsed = (now - self._last_tick).total_seconds() / 60 if self._last_tick else 0.0
+                minutes = min(max(elapsed, 0.0), 120.0)
+            self._last_tick = now
             hazards = await get_hazards(deps)
             await deps.repo.save_hazards(hazards)
             index = deps.hazard_index(hazards, now)
-            _, vehicles, orders, _ = await deps.repo.load_state()
+            state = await deps.repo.load_state()
+            vehicles, orders = state.vehicles, await self._expire_pending(state.orders, now)
             routes = {o.route.id: o.route for o in orders if o.route and o.status is OrderStatus.DISPATCHED}
             moved = delivered = rerouted = held = 0
+            km = deps.settings.vehicle_speed_kmh * minutes / 60
             new_vehicles: list[Vehicle] = []
             new_orders: list[DispatchOrder] = []
             for current in sorted(vehicles, key=lambda x: x.id):
@@ -299,7 +364,6 @@ class SwarmEngine:
                 mine = [
                     o for o in orders if o.vehicle_id == current.id and o.route and o.route.id == route.id
                 ]
-                km = deps.settings.vehicle_speed_kmh * minutes / 60
                 loc, idx, arrived = advance_along(route.path, current.progress_index, current.location, km)
                 v = current.model_copy(update={"location": loc, "progress_index": idx})
                 moved += 1
@@ -321,8 +385,10 @@ class SwarmEngine:
                     new_vehicles.append(v)
                     continue
                 v2, o2, ok = await self._reroute(v, route, mine, index)
-                rerouted += ok
-                held += not ok
+                if ok:
+                    rerouted += 1
+                else:
+                    held += 1
                 new_vehicles.append(v2)
                 new_orders += o2
             await deps.repo.save_vehicles(new_vehicles)

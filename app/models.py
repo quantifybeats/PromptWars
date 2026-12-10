@@ -214,6 +214,13 @@ class Rationale(_Frozen):
     summary: Annotated[str, Field(min_length=1, max_length=600)]
 
 
+class AgentStep(_Frozen):
+    """One step of the ADK workflow as seen in its event stream (author + small output summary)."""
+
+    author: Annotated[str, Field(max_length=64)]
+    output: Annotated[str, Field(max_length=200)]
+
+
 class DispatchResult(_Frozen):
     request: ReliefRequest
     orders: tuple[DispatchOrder, ...]
@@ -221,3 +228,4 @@ class DispatchResult(_Frozen):
     rationale: str
     rationale_source: Annotated[str, Field(pattern=r"^(llm|template)$")]
     llm_calls: Annotated[int, Field(ge=0)]
+    agent_trace: tuple[AgentStep, ...] = ()

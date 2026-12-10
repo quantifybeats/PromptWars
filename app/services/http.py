@@ -43,10 +43,10 @@ class UpstreamError(RuntimeError):
 
 
 @overload
-def redact(value: str) -> str: ...
+def redact_url_or_headers(value: str) -> str: ...
 @overload
-def redact(value: Mapping[str, str]) -> dict[str, str]: ...
-def redact(value: str | Mapping[str, str]) -> str | dict[str, str]:
+def redact_url_or_headers(value: Mapping[str, str]) -> dict[str, str]: ...
+def redact_url_or_headers(value: str | Mapping[str, str]) -> str | dict[str, str]:
     """Mask credentials: sensitive query parameters/userinfo of a URL, or sensitive header values."""
     if not isinstance(value, str):
         return {k: (_MASK if k.lower() in SENSITIVE_NAMES else v) for k, v in value.items()}
@@ -121,7 +121,7 @@ class OutboundHttp:
         outside the allowlist, and :class:`UpstreamError` when the call ultimately fails.
         """
         target = self._checked_url(url)
-        shown = redact(str(target))
+        shown = redact_url_or_headers(str(target))
         attempt = 0
         while True:
             if before_attempt is not None:

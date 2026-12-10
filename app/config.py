@@ -20,6 +20,16 @@ def _host(url: str) -> str:
     return urlsplit(url).netloc
 
 
+def _is_explicit_origin(origin: str) -> bool:
+    """An exact https origin, or http://localhost[:port] for local development."""
+    parts = urlsplit(origin)
+    if parts.path or parts.query or parts.fragment or parts.username:
+        return False
+    if parts.scheme == "https":
+        return bool(parts.hostname) and "*" not in origin
+    return parts.scheme == "http" and parts.hostname == "localhost"
+
+
 class Settings(BaseSettings):
     """All runtime configuration. See ``.env.example`` for documentation."""
 
@@ -39,7 +49,8 @@ class Settings(BaseSettings):
     gcp_project: str | None = None
     firestore_database: str = "(default)"
     max_llm_calls_per_request: Annotated[int, Field(ge=1, le=3)] = 1
-    llm_timeout_seconds: Annotated[float, Field(gt=0, le=60)] = 12.0
+    llm_timeout_seconds: Annotated[float, Field(gt=0, le=60)] = 8.0
+    llm_requests_per_minute: Annotated[int, Field(ge=1)] = 10  # global, across all clients
     llm_max_retries: Annotated[int, Field(ge=0, le=5)] = 2
 
     # --- External endpoints ----------------------------------------------------------
@@ -84,6 +95,10 @@ class Settings(BaseSettings):
     vehicle_speed_kmh: Annotated[float, Field(gt=5, le=120)] = 40.0
     road_factor: Annotated[float, Field(ge=1.0, le=3.0)] = 1.3
     sim_tick_minutes: Annotated[int, Field(ge=1, le=120)] = 10
+    monitor_interval_seconds: Annotated[int, Field(ge=30)] = 300  # live re-plan heartbeat
+    state_cache_seconds: Annotated[float, Field(ge=0, le=60)] = 5.0  # /api/state snapshot reuse
+    # Opt-in: real Gemini rationale while everything else stays simulated (needs GOOGLE_API_KEY).
+    simulation_use_gemini: bool = False
 
     # --- HTTP API security -----------------------------------------------------------------
     cors_allowed_origins: Annotated[tuple[str, ...], NoDecode] = ()
@@ -94,8 +109,8 @@ class Settings(BaseSettings):
     auth_failures_per_minute: Annotated[int, Field(ge=1)] = 5
     max_concurrent_dispatches: Annotated[int, Field(ge=1, le=64)] = 8
     max_pending_orders: Annotated[int, Field(ge=1)] = 100
+    pending_ttl_hours: Annotated[float, Field(gt=0, le=168)] = 24.0
     enable_hsts: bool = False
-    trust_proxy_headers: bool = False
     """Use the right-most X-Forwarded-For hop (appended by Cloud Run's front end) as client IP."""
     log_level: str = "INFO"
 
@@ -133,7 +148,7 @@ class Settings(BaseSettings):
                 raise ValueError(f"live mode requires: {', '.join(missing).upper()}")
         if self.operator_token is not None and len(self.operator_token.get_secret_value()) < 32:
             raise ValueError("OPERATOR_TOKEN must be at least 32 characters")
-        if any(not o.startswith(("https://", "http://localhost")) for o in self.cors_allowed_origins):
+        if not all(_is_explicit_origin(o) for o in self.cors_allowed_origins):
             raise ValueError("CORS_ALLOWED_ORIGINS must list explicit https origins (no '*' or 'null')")
         return self
 
@@ -157,9 +172,9 @@ class Settings(BaseSettings):
         )
 
     @property
-    def leaflet_cdn_origin(self) -> str:
-        parts = urlsplit(self.leaflet_cdn_base)
-        return f"{parts.scheme}://{parts.netloc}"
+    def leaflet_csp_source(self) -> str:
+        """CSP source scoped to the pinned Leaflet directory (not the whole CDN host)."""
+        return self.leaflet_cdn_base.rstrip("/") + "/"
 
     @property
     def outbound_host_allowlist(self) -> frozenset[str]:

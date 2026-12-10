@@ -186,7 +186,7 @@ async def test_security_headers_match_config(client: httpx.AsyncClient) -> None:
     s = Settings()
     assert f"img-src 'self' data: https://{s.tile_host}" in csp
     assert "script-src 'self' 'nonce-" in csp
-    assert s.leaflet_cdn_origin in csp
+    assert s.leaflet_csp_source in csp
     assert "frame-ancestors 'none'" in csp
     assert "unsafe-inline" not in csp
     assert r.headers["referrer-policy"] == "strict-origin-when-cross-origin"

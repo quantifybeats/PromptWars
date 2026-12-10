@@ -49,7 +49,6 @@ def build_prompt(board: DispatchBoard) -> str:
             "priority": req.priority.value,
             "deadline_hours": req.deadline_hours,
             "items": {k.value: v for k, v in req.items.items()},
-            "requester_notes": req.notes,
         },
         "active_hazards": len(board.index.zones) if board.index else 0,
         "orders": [

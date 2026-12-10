@@ -84,7 +84,7 @@ def test_csv_env_values_and_derived_hosts(monkeypatch: pytest.MonkeyPatch) -> No
     assert s.cors_allowed_origins == ("https://a.example", "https://b.example")
     assert s.hazard_weather_codes == (95, 99)
     assert s.tile_host == "tile.openstreetmap.org"
-    assert s.leaflet_cdn_origin == "https://unpkg.com"
+    assert s.leaflet_csp_source == "https://unpkg.com/leaflet@1.9.4/dist/"
     assert "api.open-meteo.com" in s.outbound_host_allowlist
 
 

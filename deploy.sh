@@ -145,7 +145,6 @@ yaml_kv() {
   yaml_kv OPERATOR_TOKEN "$OPERATOR_TOKEN"
   yaml_kv CORS_ALLOWED_ORIGINS "$origins"
   yaml_kv ENABLE_HSTS "true"
-  yaml_kv TRUST_PROXY_HEADERS "true"
   if [[ -n "${GEMINI_MODEL:-}" ]]; then yaml_kv GEMINI_MODEL "$GEMINI_MODEL"; fi
 } >"$env_file"
 
@@ -173,7 +172,7 @@ gcloud run deploy "$SERVICE" \
   --port 8080 \
   --cpu 1 \
   --memory 512Mi \
-  --concurrency 40 \
+  --concurrency 10 \
   --timeout 60 \
   --min-instances 0 \
   --max-instances "$MAX_INSTANCES" \

@@ -39,7 +39,7 @@ from app.services.firestore_repo import (
     to_doc,
 )
 from app.services.gemini import build_gemini
-from app.services.http import HostNotAllowedError, OutboundHttp, UpstreamError, redact
+from app.services.http import HostNotAllowedError, OutboundHttp, UpstreamError, redact_url_or_headers
 from app.services.live import build_live
 from app.services.metrics import Metrics, Outcome
 from app.services.open_meteo import OpenMeteoWeather, WeatherUnavailableError, parse_locations
@@ -131,12 +131,15 @@ async def test_refuses_urls_outside_allowlist_without_any_io(url: str) -> None:
 
 
 def test_redact_masks_credentials_in_urls_and_headers() -> None:
-    url = redact("https://me:pw@api.example.org/p?key=SECRET&lat=1,2&apikey=S2")
+    url = redact_url_or_headers("https://me:pw@api.example.org/p?key=SECRET&lat=1,2&apikey=S2")
     assert "SECRET" not in url
     assert "S2" not in url
     assert "pw" not in url
     assert "lat=1,2" in url
-    assert redact({"Authorization": "SECRET", "Accept": "x"}) == {"Authorization": "***", "Accept": "x"}
+    assert redact_url_or_headers({"Authorization": "SECRET", "Accept": "x"}) == {
+        "Authorization": "***",
+        "Accept": "x",
+    }
 
 
 async def test_retries_503_then_succeeds_with_jittered_backoff() -> None:

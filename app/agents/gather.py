@@ -16,7 +16,7 @@ from google.adk.events import Event
 from pydantic import SkipValidation
 
 from app.agents.deps import DispatchBoard, SwarmDeps
-from app.models import HazardZone
+from app.models import HazardZone, VehicleStatus
 from app.services.metrics import Outcome
 from app.services.protocols import WeatherUnavailableError
 from app.tools.hazards import grid_points, samples_to_hazards
@@ -35,7 +35,7 @@ async def get_hazards(deps: SwarmDeps) -> list[HazardZone]:
         # Fail safe: an outage must not erase storms we already know about. Keep the last
         # stored hazards that have not expired; they are re-checked on the next refresh.
         deps.metrics.incr("weather", Outcome.FALLBACK)
-        *_, stored = await deps.repo.load_state()
+        stored = (await deps.repo.load_state()).hazards
         return [h for h in stored if h.is_active(now)]
     return samples_to_hazards(
         samples,
@@ -43,7 +43,6 @@ async def get_hazards(deps: SwarmDeps) -> list[HazardZone]:
         thresholds=deps.thresholds,
         now=now,
         ttl=timedelta(minutes=s.hazard_ttl_minutes),
-        id_prefix=f"hz{int(now.timestamp())}",
     )
 
 
@@ -67,7 +66,7 @@ class FleetAgent(_BoardAgent):
 
     async def _run_async_impl(self, ctx: InvocationContext) -> AsyncGenerator[Event, None]:
         self.board.vehicles = await self.deps.repo.list_vehicles()
-        idle = sum(1 for v in self.board.vehicles if v.status == "IDLE")
+        idle = sum(1 for v in self.board.vehicles if v.status is VehicleStatus.IDLE)
         yield Event(author=self.name, output={"vehicles": len(self.board.vehicles), "idle": idle})
 
 

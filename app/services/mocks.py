@@ -22,7 +22,7 @@ from app.models import (
     Vehicle,
     WeatherSample,
 )
-from app.services.protocols import ConflictError, RoutingUnavailableError
+from app.services.protocols import ConflictError, RoutingUnavailableError, StateSnapshot
 from app.tools.geo import haversine_km, line_of, path_length_km
 
 DEFAULT_STORM_FROM = LatLng(lat=19.45, lng=86.55)
@@ -167,13 +167,12 @@ class InMemoryRepository:
         self._idempotency: dict[str, str] = {}
         self._lock = asyncio.Lock()
 
-    async def load_state(
-        self,
-    ) -> tuple[list[Depot], list[Vehicle], list[DispatchOrder], list[HazardZone]]:
-        return (
+    async def load_state(self, orders_limit: int | None = None) -> StateSnapshot:
+        orders = sorted(self._orders.values(), key=lambda o: o.created_at, reverse=True)
+        return StateSnapshot(
             list(self._depots.values()),
             list(self._vehicles.values()),
-            list(self._orders.values()),
+            orders[:orders_limit] if orders_limit is not None else orders,
             list(self._hazards),
         )
 

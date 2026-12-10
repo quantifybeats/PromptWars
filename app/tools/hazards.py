@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -89,13 +91,17 @@ def samples_to_hazards(
     merged = shapely.unary_union([f[0] for f in flagged])
     polygons: list[Polygon] = list(getattr(merged, "geoms", [merged]))
     zones: list[HazardZone] = []
-    for idx, poly in enumerate(sorted(polygons, key=lambda p: p.bounds)):
+    for poly in sorted(polygons, key=lambda p: p.bounds):
         members = [f for f in flagged if poly.intersects(f[0].centroid)]
         worst = max(members, key=lambda f: _SEVERITY_RANK[f[1]])
+        ring = _ring(Polygon(poly.exterior))
+        # Content-derived id: the same storm footprint keeps its id across refreshes, so clients
+        # do not re-announce it and stored rows do not churn.
+        digest = hashlib.sha256(json.dumps([worst[1].value, ring]).encode()).hexdigest()[:10]
         zones.append(
             HazardZone(
-                id=f"{id_prefix}-{idx}",
-                ring=_ring(Polygon(poly.exterior)),
+                id=f"{id_prefix}-{digest}",
+                ring=ring,
                 severity=worst[1],
                 reason=worst[2][:200],
                 starts_at=now,
