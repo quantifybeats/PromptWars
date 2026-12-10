@@ -1,4 +1,4 @@
-/* ReliefSwarm: WCAG 2.2 AA. All text pairs >= 4.5:1, focus indicator >= 3:1 (checked in both themes). */
+/* WCAG 2.2 AA: text >= 4.5:1, focus/UI >= 3:1, in both themes. */
 :root {
   color-scheme: light dark;
   --bg: #ffffff;
@@ -56,8 +56,8 @@ h3 { font-size: 1.05rem; }
 /* Focus: 3px high-contrast ring on everything (2.4.7, 2.4.13-style). */
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 #map.leaflet-container:focus-visible, #map:focus { outline: 3px solid var(--focus); outline-offset: 2px; }
-main:focus, h2:focus, th:focus { outline: none; }
-main:focus-visible, h2:focus-visible { outline: 3px solid var(--focus); }
+main:focus, h2:focus, th:focus, table:focus { outline: none; }
+main:focus-visible, h2:focus-visible, table:focus-visible { outline: 3px solid var(--focus); }
 th:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
 
 .visually-hidden {
@@ -112,19 +112,25 @@ textarea { resize: vertical; }
 }
 .error-summary a, .error-summary li { color: var(--danger-fg); font-weight: 600; }
 
-/* Buttons: >= 44px targets (2.5.8 needs 24px) */
+/* Buttons: every target is at least 44px tall (2.5.8 needs 24px; 2.5.5 AAA is 44px) */
 .btn {
   font: inherit; font-weight: 600; cursor: pointer; min-height: 44px; padding: 0.5rem 1rem;
   border-radius: var(--radius); border: 2px solid var(--primary); background: var(--bg); color: var(--link);
 }
 .btn--primary { background: var(--primary); color: var(--on-primary); }
 .btn--danger { border-color: var(--danger); background: var(--bg); color: var(--danger-fg); }
-.btn--small { min-height: 36px; padding: 0.25rem 0.75rem; margin: 0.125rem 0; }
+.btn--small { min-height: 44px; padding: 0.25rem 0.75rem; margin: 0.125rem 0; }
+.busy { margin-left: 0.5rem; font-weight: 600; }
 .btn[aria-disabled="true"] { cursor: progress; opacity: 0.85; }
+/* Pause toggle: pressed state is visible as shape + text, not colour alone (name stays fixed). */
+#pause-btn[aria-pressed="true"] { border-style: dashed; background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-fg); }
+#pause-btn[aria-pressed="true"]::after { content: " \2014  paused"; content: " \2014  paused" / ""; }
 .toolbar { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.75rem; }
 
 /* Live regions */
 .live-status { min-height: 1.5em; font-weight: 600; margin: 0 0 0.75rem; }
+.alert { margin: 0; }
+#hazard-dismiss { margin-bottom: 1rem; }
 .alert:not(:empty) {
   border: 3px solid var(--danger-fg); background: var(--danger-bg); color: var(--danger-fg);
   border-radius: var(--radius); padding: 0.75rem 1rem; margin-bottom: 1rem; font-weight: 600;
@@ -173,6 +179,11 @@ textarea { resize: vertical; }
 .legend li { display: flex; align-items: center; gap: 0.5rem; }
 .legend .pin { translate: none; }
 .swatch { background: #ffffff; border: 1px solid var(--border); border-radius: 3px; flex: none; }
+/* Same patterns as the map layers (static/map.js HAZARD_STYLE). */
+.sw-moderate { stroke: #8a5a00; stroke-width: 3; stroke-dasharray: 2 5; stroke-linecap: round; }
+.sw-severe { stroke: #c5221f; stroke-width: 3; stroke-dasharray: 10 5; }
+.sw-extreme { stroke: #6a1b9a; stroke-width: 5; stroke-dasharray: 14 4 3 4; }
+.sw-route { stroke: #0b57d0; stroke-width: 4; }
 
 /* Tables: horizontally scrollable region on narrow screens (keyboard-focusable). */
 .table-wrap { overflow-x: auto; margin-bottom: 1.5rem; border: 1px solid var(--border); border-radius: var(--radius); }
@@ -186,8 +197,7 @@ tbody td:last-child { white-space: nowrap; }
 /* 2.3.3 / user preference: no motion, including Leaflet zoom/fade transitions. */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
-    /* 'none', not a 0.01ms duration: transition-property defaults to 'all', so a tiny duration
-       would still turn every colour change (e.g. a theme switch) into a transition. */
+    /* 'none', not 0.01ms: a tiny duration would still animate every colour change. */
     animation: none !important; transition: none !important; scroll-behavior: auto !important;
   }
 }
@@ -196,4 +206,6 @@ tbody td:last-child { white-space: nowrap; }
 @media (forced-colors: active) {
   :focus-visible { outline-color: Highlight; }
   .badge, .pin { border-color: CanvasText; }
+  .swatch line { stroke: CanvasText; } /* patterns (not colours) keep the legend meaningful */
+  #pause-btn[aria-pressed="true"] { border-color: Highlight; }
 }

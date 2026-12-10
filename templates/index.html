@@ -1,237 +1,192 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  <meta name="description" content="ReliefSwarm: AI-coordinated disaster relief dispatch with weather hazard avoidance and human approval.">
-  <title>ReliefSwarm: disaster relief dispatch</title>
-  <link rel="stylesheet" href="{{ leaflet_css_url }}" integrity="{{ leaflet_css_sri }}" crossorigin="anonymous">
-  <link rel="stylesheet" href="/static/styles.css">
-  {#- Server config for the client: JSON data block (not executed), never inline JS. -#}
-  <script type="application/json" id="config" nonce="{{ csp_nonce }}">{{ {
-    "simulationMode": simulation_mode,
-    "regionBounds": region_bounds,
-    "tileUrl": tile_url,
-    "operatorTokenRequired": operator_token_required,
-    "pollMs": 10000
-  } | tojson }}</script>
-  {#- Leaflet is optional: if the CDN is unreachable the page still works through the tables. -#}
-  <script src="{{ leaflet_js_url }}" integrity="{{ leaflet_js_sri }}" crossorigin="anonymous" defer nonce="{{ csp_nonce }}"></script>
-  <script type="module" src="/static/app.js" nonce="{{ csp_nonce }}"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="ReliefSwarm: AI-coordinated disaster relief dispatch with weather hazard avoidance and human approval.">
+<title>ReliefSwarm: disaster relief dispatch</title>
+<link rel="stylesheet" href="{{ leaflet_css_url }}" integrity="{{ leaflet_css_sri }}" crossorigin="anonymous">
+<link rel="stylesheet" href="/static/styles.css">
+{#- Server config for the client: JSON data block (not executed), never inline JS. -#}
+<script type="application/json" id="config" nonce="{{ csp_nonce }}">{{ {"simulationMode": simulation_mode, "regionBounds": region_bounds, "tileUrl": tile_url, "operatorTokenRequired": operator_token_required, "pollMs": 10000} | tojson }}</script>
+{#- Leaflet is optional: if the CDN is unreachable the page still works through the tables. -#}
+<script src="{{ leaflet_js_url }}" integrity="{{ leaflet_js_sri }}" crossorigin="anonymous" defer nonce="{{ csp_nonce }}"></script>
+<script type="module" src="/static/app.js" nonce="{{ csp_nonce }}"></script>
 </head>
 <body>
-  <a class="skip-link" href="#main">Skip to main content</a>
+<a class="skip-link" href="#main">Skip to main content</a>
 
-  <header class="site-header">
-    <div class="wrap header-row">
-      <div>
-        <h1>ReliefSwarm</h1>
-        <p class="tagline">Disaster relief dispatch: AI plans safe routes around weather hazards; people approve anything risky.</p>
-      </div>
-      {% if simulation_mode %}<p class="badge badge--info"><span aria-hidden="true">&#9881;</span> Simulation mode (synthetic data)</p>{% endif %}
-    </div>
-  </header>
+<header class="site-header"><div class="wrap header-row">
+<div>
+<h1>ReliefSwarm</h1>
+<p class="tagline">Disaster relief dispatch: AI plans safe routes around weather hazards; people approve anything risky.</p>
+</div>
+{% if simulation_mode %}<p class="badge badge--info"><span aria-hidden="true">&#9881;</span> Simulation mode (synthetic data)</p>{% endif %}
+</div></header>
 
-  <nav aria-label="Page sections" class="site-nav">
-    <ul class="wrap">
-      <li><a href="#request-heading">New request</a></li>
-      <li><a href="#activity-heading">Activity</a></li>
-      <li><a href="#map-heading">Map</a></li>
-      <li><a href="#orders-caption">Orders</a></li>
-      <li><a href="#vehicles-caption">Vehicles</a></li>
-      <li><a href="#hazards-caption">Hazards</a></li>
-      <li><a href="#depots-caption">Depot stock</a></li>
-      <li><a href="#audit-caption">Audit trail</a></li>
-    </ul>
-  </nav>
+{#- Links target tabindex="-1" elements so sequential focus moves too. -#}
+<nav aria-label="Page sections" class="site-nav"><ul class="wrap">
+<li><a href="#request-heading">New request</a></li>
+<li><a href="#activity-heading">Activity</a></li>
+<li><a href="#map-heading">Map</a></li>
+<li><a href="#orders-table">Orders</a></li>
+<li><a href="#vehicles-table">Vehicles</a></li>
+<li><a href="#hazards-table">Hazards</a></li>
+<li><a href="#depots-table">Depot stock</a></li>
+<li><a href="#audit-table">Audit trail</a></li>
+</ul></nav>
 
-  <main id="main" tabindex="-1" class="wrap">
-    {#- Assertive region: ONLY hazard alerts that affect active routes. Present (empty) from page load. -#}
-    <div id="hazard-alert" class="alert" role="alert" aria-live="assertive" aria-atomic="true"></div>
+<main id="main" tabindex="-1" class="wrap">
+{#- Assertive region: ONLY hazard alerts that affect active routes; present (empty) from page load. -#}
+<div class="alert-box">
+<p id="hazard-alert" class="alert" role="alert" aria-live="assertive" aria-atomic="true"></p>
+<button type="button" class="btn btn--small" id="hazard-dismiss" hidden>Dismiss hazard alert</button>
+</div>
 
-    <div class="layout">
-      <section class="panel" aria-labelledby="request-heading">
-        <h2 id="request-heading">Request relief supplies</h2>
-        <div id="error-summary" class="error-summary" role="group" tabindex="-1" aria-labelledby="error-summary-title" aria-describedby="error-list" hidden>
-          <h3 id="error-summary-title">There is a problem</h3>
-          <ul id="error-list"></ul>
-        </div>
+<div class="layout">
+<section class="panel" aria-labelledby="request-heading">
+<h2 id="request-heading" tabindex="-1">Request relief supplies</h2>
+<div id="error-summary" class="error-summary" role="group" tabindex="-1" aria-labelledby="error-summary-title" aria-describedby="error-list" hidden>
+<h3 id="error-summary-title">There is a problem</h3>
+<ul id="error-list"></ul>
+</div>
 
-        <form id="request-form" novalidate>
-          <p class="hint">All fields are required unless marked optional.</p>
-          <fieldset>
-            <legend>Delivery location</legend>
-            <p class="hint" id="loc-hint">Decimal degrees. Operating region: latitude {{ region_bounds[0][0] }} to {{ region_bounds[1][0] }}, longitude {{ region_bounds[0][1] }} to {{ region_bounds[1][1] }}. You can also select a point on the map.</p>
-            <div class="row">
-              <div class="field">
-                <label for="f-lat">Latitude</label>
-                <input id="f-lat" name="lat" type="number" inputmode="decimal" step="any" min="-90" max="90" required aria-describedby="loc-hint" autocomplete="off">
-                <p class="field-error" id="f-lat-error" hidden></p>
-              </div>
-              <div class="field">
-                <label for="f-lng">Longitude</label>
-                <input id="f-lng" name="lng" type="number" inputmode="decimal" step="any" min="-180" max="180" required aria-describedby="loc-hint" autocomplete="off">
-                <p class="field-error" id="f-lng-error" hidden></p>
-              </div>
-            </div>
-          </fieldset>
+<form id="request-form" novalidate>
+<p class="hint">All fields are required unless marked optional.</p>
+<fieldset>
+<legend>Delivery location</legend>
+<p class="hint" id="loc-hint">Decimal degrees. Operating region: latitude {{ region_bounds[0][0] }} to {{ region_bounds[1][0] }}, longitude {{ region_bounds[0][1] }} to {{ region_bounds[1][1] }}. You can also select a point on the map.</p>
+<div class="row">
+<div class="field">
+<label for="f-lat">Latitude</label>
+<input id="f-lat" name="lat" type="number" inputmode="decimal" step="any" min="-90" max="90" required aria-describedby="loc-hint" autocomplete="off">
+<p class="field-error" id="f-lat-error" hidden></p>
+</div>
+<div class="field">
+<label for="f-lng">Longitude</label>
+<input id="f-lng" name="lng" type="number" inputmode="decimal" step="any" min="-180" max="180" required aria-describedby="loc-hint" autocomplete="off">
+<p class="field-error" id="f-lng-error" hidden></p>
+</div>
+</div>
+</fieldset>
 
-          <fieldset>
-            <legend>Supplies needed (units)</legend>
-            <p class="hint" id="items-hint">Whole numbers from 0 to 10,000. Leave blank for none. At least one item is required.</p>
-            <div class="row row--4">
-              {% for code, label in [("WATER", "Water"), ("FOOD", "Food"), ("MEDICAL", "Medical"), ("SHELTER", "Shelter")] %}
-              <div class="field">
-                <label for="f-item-{{ code }}">{{ label }}</label>
-                <input id="f-item-{{ code }}" name="{{ code }}" data-item="{{ code }}" type="number" inputmode="numeric" step="1" min="0" max="10000" aria-describedby="items-hint" autocomplete="off">
-                <p class="field-error" id="f-item-{{ code }}-error" hidden></p>
-              </div>
-              {% endfor %}
-            </div>
-          </fieldset>
+<fieldset>
+<legend>Supplies needed (units)</legend>
+<p class="hint" id="items-hint">Whole numbers from 0 to 10,000. Leave blank for none. At least one item is required.</p>
+<div class="row row--4">
+{% for code, label in [("WATER", "Water"), ("FOOD", "Food"), ("MEDICAL", "Medical"), ("SHELTER", "Shelter")] %}
+<div class="field">
+<label for="f-item-{{ code }}">{{ label }}</label>
+<input id="f-item-{{ code }}" name="{{ code }}" type="number" inputmode="numeric" step="1" min="0" max="10000" aria-describedby="items-hint" autocomplete="off">
+<p class="field-error" id="f-item-{{ code }}-error" hidden></p>
+</div>
+{% endfor %}
+</div>
+</fieldset>
 
-          <div class="row">
-            <div class="field">
-              <label for="f-priority">Priority</label>
-              <select id="f-priority" name="priority">
-                <option value="LOW">Low</option>
-                <option value="MEDIUM" selected>Medium</option>
-                <option value="HIGH">High</option>
-                <option value="CRITICAL">Critical</option>
-              </select>
-              <p class="field-error" id="f-priority-error" hidden></p>
-            </div>
-            <div class="field">
-              <label for="f-deadline">Deadline (hours from now)</label>
-              <input id="f-deadline" name="deadline_hours" type="number" inputmode="numeric" step="1" min="1" max="72" value="12" required aria-describedby="deadline-hint" autocomplete="off">
-              <p class="hint" id="deadline-hint">1 to 72 hours.</p>
-              <p class="field-error" id="f-deadline-error" hidden></p>
-            </div>
-          </div>
+<div class="row">
+<div class="field">
+<label for="f-priority">Priority</label>
+<select id="f-priority" name="priority">
+<option value="LOW">Low</option>
+<option value="MEDIUM" selected>Medium</option>
+<option value="HIGH">High</option>
+<option value="CRITICAL">Critical</option>
+</select>
+<p class="field-error" id="f-priority-error" hidden></p>
+</div>
+<div class="field">
+<label for="f-deadline">Deadline (hours from now)</label>
+<input id="f-deadline" name="deadline_hours" type="number" inputmode="numeric" step="1" min="1" max="72" value="12" required aria-describedby="deadline-hint" autocomplete="off">
+<p class="hint" id="deadline-hint">1 to 72 hours.</p>
+<p class="field-error" id="f-deadline-error" hidden></p>
+</div>
+</div>
 
-          <div class="field">
-            <label for="f-notes">Notes for the dispatcher (optional)</label>
-            <textarea id="f-notes" name="notes" rows="3" maxlength="500" aria-describedby="notes-count"></textarea>
-            <p class="hint" id="notes-count">500 characters remaining</p>
-            <p class="visually-hidden" id="notes-count-live" aria-live="polite"></p>
-            <p class="field-error" id="f-notes-error" hidden></p>
-          </div>
+<div class="field">
+<label for="f-notes">Notes for the dispatcher (optional)</label>
+<textarea id="f-notes" name="notes" rows="3" maxlength="500" aria-describedby="notes-count"></textarea>
+<p class="hint" id="notes-count">500 characters remaining</p>
+<p class="visually-hidden" id="notes-count-live" aria-live="polite"></p>
+<p class="field-error" id="f-notes-error" hidden></p>
+</div>
 
-          <button type="submit" class="btn btn--primary" id="submit-btn">Submit request</button>
-          {#- Visible outcome of the last submission (the polite region announces the same summary). -#}
-          <p class="form-status" id="form-status">
-            <span id="form-status-text"></span>
-            <a href="#orders-caption" id="review-link" hidden></a>
-          </p>
-        </form>
-      </section>
+<button type="submit" class="btn btn--primary" id="submit-btn">Submit request</button>
+<p class="form-status" id="form-status"><span id="form-status-text"></span> <a href="#orders-table" id="review-link" hidden></a></p>
+</form>
+</section>
 
-      <section class="panel" aria-labelledby="activity-heading">
-        <h2 id="activity-heading">Activity</h2>
-        {#- Polite region: new dispatches, approvals, rationale. -#}
-        <p id="live-status" class="live-status" role="status" aria-live="polite" aria-atomic="true"></p>
-        <div class="toolbar">
-          {% if simulation_mode %}<button type="button" class="btn" id="tick-btn">Advance simulation</button>{% endif %}
-          <button type="button" class="btn" id="pause-btn" aria-pressed="false">Pause live updates</button>
-        </div>
-        {% if operator_token_required %}
-        <div class="field">
-          <label for="f-token">Operator token (needed to approve or reject)</label>
-          <input id="f-token" type="password" autocomplete="off" spellcheck="false">
-        </div>
-        {% endif %}
-        <p class="hint" id="last-updated">Loading current state&hellip;</p>
-        <div id="rationale" class="rationale" hidden>
-          <h3>Latest dispatch explanation</h3>
-          <p class="badge badge--neutral" id="rationale-source"></p>
-          <p id="rationale-text"></p>
-          <p class="hint">Explanation only. Decide using the status, route and reason in the Dispatch orders table.</p>
-        </div>
-        <h3>Recent events</h3>
-        <ol id="activity-log" class="log"></ol>
-      </section>
-    </div>
+<section class="panel" aria-labelledby="activity-heading">
+<h2 id="activity-heading" tabindex="-1">Activity</h2>
+<p id="live-status" class="live-status" role="status" aria-live="polite" aria-atomic="true"></p>
+<div class="toolbar">
+{% if simulation_mode %}<button type="button" class="btn" id="tick-btn">Advance simulation</button>{% endif %}
+<button type="button" class="btn" id="pause-btn" aria-pressed="false">Pause live updates</button>
+</div>
+{% if operator_token_required %}
+<div class="field">
+<label for="f-token">Operator token (needed to approve or reject)</label>
+<input id="f-token" type="password" autocomplete="current-password" spellcheck="false">
+</div>
+{% endif %}
+<p class="hint" id="last-updated">Loading current state&hellip;</p>
+<div id="rationale" class="rationale" hidden>
+<h3>Latest dispatch explanation</h3>
+<p class="badge badge--neutral" id="rationale-source"></p>
+<p id="rationale-text"></p>
+<p class="hint">Explanation only. Decide using the status, route and reason in the Dispatch orders table.</p>
+</div>
+<h3>Recent events</h3>
+<ol id="activity-log" class="log"></ol>
+</section>
+</div>
 
-    <section class="panel" aria-labelledby="map-heading">
-      <h2 id="map-heading">Map</h2>
-      <a class="skip-map map-only" href="#data-heading">Skip past the map to the data tables</a>
-      <p class="hint map-only" id="map-help">Keyboard: focus the map, then use the arrow keys to pan and the plus and minus keys to zoom. Press Tab to leave the map. Every item on the map is also listed in the tables below.</p>
-      <div id="map" class="map" role="region" aria-label="Map of hazards, depots, vehicles and active routes" aria-describedby="map-help"></div>
-      <p id="map-fallback" class="notice" hidden>The interactive map could not be loaded. All map information is available in the tables below.</p>
-      <p class="attribution">
-        <a href="https://www.openstreetmap.org/copyright">&copy; OpenStreetMap contributors</a> &middot;
-        <a href="https://open-meteo.com/">Weather data by Open-Meteo.com</a> &middot;
-        <a href="https://openrouteservice.org/">Routing by openrouteservice</a>
-      </p>
-      <h3 id="legend-heading" class="map-only">Map legend</h3>
-      <ul class="legend map-only">
-        <li><svg class="swatch" aria-hidden="true" width="44" height="14"><line x1="2" y1="7" x2="42" y2="7" stroke="#8a5a00" stroke-width="3" stroke-dasharray="2 5" stroke-linecap="round"/></svg> Moderate hazard: dotted outline</li>
-        <li><svg class="swatch" aria-hidden="true" width="44" height="14"><line x1="2" y1="7" x2="42" y2="7" stroke="#c5221f" stroke-width="3" stroke-dasharray="10 5"/></svg> Severe hazard: dashed outline</li>
-        <li><svg class="swatch" aria-hidden="true" width="44" height="14"><line x1="2" y1="7" x2="42" y2="7" stroke="#6a1b9a" stroke-width="5" stroke-dasharray="14 4 3 4"/></svg> Extreme hazard: thick dash-dot outline</li>
-        <li><svg class="swatch" aria-hidden="true" width="44" height="14"><line x1="2" y1="7" x2="42" y2="7" stroke="#0b57d0" stroke-width="4"/></svg> Active delivery route: solid line</li>
-        <li><span class="pin pin--depot" aria-hidden="true">D-ID</span> Depot (labelled with its ID)</li>
-        <li><span class="pin pin--vehicle" aria-hidden="true">V-ID</span> Truck (labelled with its ID and status)</li>
-        <li><span class="pin pin--dest" aria-hidden="true">ORD</span> Delivery point (labelled with its order ID)</li>
-      </ul>
-    </section>
+<section class="panel" aria-labelledby="map-heading">
+<h2 id="map-heading" tabindex="-1">Map</h2>
+<a class="skip-map map-only" href="#data-heading">Skip past the map to the data tables</a>
+<p class="hint map-only" id="map-help">Keyboard: focus the map, then use the arrow keys to pan and the plus and minus keys to zoom. Press Tab to leave the map. Every item on the map is also listed in the tables below.</p>
+<div id="map" class="map" role="region" aria-label="Map of hazards, depots, vehicles and active routes" aria-describedby="map-help"></div>
+<p id="map-fallback" class="notice" hidden>The interactive map could not be loaded. All map information is available in the tables below.</p>
+<p class="attribution">
+<a href="https://www.openstreetmap.org/copyright">&copy; OpenStreetMap contributors</a> &middot;
+<a href="https://open-meteo.com/">Weather data by Open-Meteo.com</a> &middot;
+<a href="https://openrouteservice.org/">Routing by openrouteservice</a>
+</p>
+<h3 id="legend-heading" class="map-only">Map legend</h3>
+<ul class="legend map-only">
+<li><svg class="swatch" aria-hidden="true" width="44" height="14"><line class="sw-moderate" x1="2" y1="7" x2="42" y2="7"/></svg> Moderate hazard: dotted outline</li>
+<li><svg class="swatch" aria-hidden="true" width="44" height="14"><line class="sw-severe" x1="2" y1="7" x2="42" y2="7"/></svg> Severe hazard: dashed outline</li>
+<li><svg class="swatch" aria-hidden="true" width="44" height="14"><line class="sw-extreme" x1="2" y1="7" x2="42" y2="7"/></svg> Extreme hazard: thick dash-dot outline</li>
+<li><svg class="swatch" aria-hidden="true" width="44" height="14"><line class="sw-route" x1="2" y1="7" x2="42" y2="7"/></svg> Active delivery route: solid line</li>
+<li><span class="pin pin--depot" aria-hidden="true">D-ID</span> Depot (labelled with its ID)</li>
+<li><span class="pin pin--vehicle" aria-hidden="true">V-ID</span> Truck (labelled with its ID and status)</li>
+<li><span class="pin pin--dest" aria-hidden="true">ORD</span> Delivery point (labelled with its order ID)</li>
+</ul>
+</section>
 
-    <section aria-labelledby="data-heading">
-      <h2 id="data-heading" tabindex="-1">Operational data</h2>
-      <p class="hint">Table view of everything on the map. Status is shown with a symbol and text.</p>
+<section aria-labelledby="data-heading">
+<h2 id="data-heading" tabindex="-1">Operational data</h2>
+<p class="hint">Table view of everything on the map. Status is shown with a symbol and text.</p>
+{% for id, caption, cols in [
+  ("orders", "Dispatch orders (awaiting approval first)", ["Order", "Status", "Items", "Depot", "Truck", "Route", "Reason", "Actions"]),
+  ("vehicles", "Trucks", ["Truck", "Name", "Status", "Capacity (units)", "Position (lat, lng)", "Route"]),
+  ("hazards", "Weather hazard zones", ["Hazard", "Severity", "Reason", "Centre (lat, lng)", "Active from", "Expires"]),
+  ("depots", "Depot stock (units)", ["Depot", "Name", "Water", "Food", "Medical", "Shelter", "Position (lat, lng)"]),
+  ("audit", "Audit trail (latest 20 decisions, hash-chained)", ["Seq", "Time", "Actor", "Action", "Entity", "Outcome", "Reason", "Hash"]),
+] %}
+<div class="table-wrap"><table id="{{ id }}-table" tabindex="-1">
+<caption id="{{ id }}-caption">{{ caption }}</caption>
+<thead><tr>{% for col in cols %}<th scope="col">{{ col }}</th>{% endfor %}</tr></thead>
+<tbody></tbody>
+</table></div>
+{% endfor %}
+</section>
+</main>
 
-      <div class="table-wrap" role="region" aria-labelledby="orders-caption" tabindex="0">
-        <table id="orders-table">
-          <caption id="orders-caption">Dispatch orders (awaiting approval first)</caption>
-          <thead><tr><th scope="col">Order</th><th scope="col">Status</th><th scope="col">Items</th><th scope="col">Depot</th><th scope="col">Truck</th><th scope="col">Route</th><th scope="col">Reason</th><th scope="col">Actions</th></tr></thead>
-          <tbody></tbody>
-        </table>
-      </div>
-
-      <div class="table-wrap" role="region" aria-labelledby="vehicles-caption" tabindex="0">
-        <table id="vehicles-table">
-          <caption id="vehicles-caption">Trucks</caption>
-          <thead><tr><th scope="col">Truck</th><th scope="col">Name</th><th scope="col">Status</th><th scope="col">Capacity (units)</th><th scope="col">Position (lat, lng)</th><th scope="col">Route</th></tr></thead>
-          <tbody></tbody>
-        </table>
-      </div>
-
-      <div class="table-wrap" role="region" aria-labelledby="hazards-caption" tabindex="0">
-        <table id="hazards-table">
-          <caption id="hazards-caption">Weather hazard zones</caption>
-          <thead><tr><th scope="col">Hazard</th><th scope="col">Severity</th><th scope="col">Reason</th><th scope="col">Centre (lat, lng)</th><th scope="col">Active from</th><th scope="col">Expires</th></tr></thead>
-          <tbody></tbody>
-        </table>
-      </div>
-
-      <div class="table-wrap" role="region" aria-labelledby="depots-caption" tabindex="0">
-        <table id="depots-table">
-          <caption id="depots-caption">Depot stock (units)</caption>
-          <thead><tr><th scope="col">Depot</th><th scope="col">Name</th><th scope="col">Water</th><th scope="col">Food</th><th scope="col">Medical</th><th scope="col">Shelter</th><th scope="col">Position (lat, lng)</th></tr></thead>
-          <tbody></tbody>
-        </table>
-      </div>
-
-      <div class="table-wrap" role="region" aria-labelledby="audit-caption" tabindex="0">
-        <table id="audit-table">
-          <caption id="audit-caption">Audit trail (latest 20 decisions, hash-chained)</caption>
-          <thead><tr><th scope="col">Seq</th><th scope="col">Time</th><th scope="col">Actor</th><th scope="col">Action</th><th scope="col">Entity</th><th scope="col">Outcome</th><th scope="col">Reason</th><th scope="col">Hash</th></tr></thead>
-          <tbody></tbody>
-        </table>
-      </div>
-    </section>
-  </main>
-
-  <footer class="site-footer">
-    <div class="wrap">
-      <p>Data sources:
-        <a href="https://www.openstreetmap.org/copyright">&copy; OpenStreetMap contributors</a> (map tiles, ODbL) &middot;
-        <a href="https://open-meteo.com/">Weather data by Open-Meteo.com</a> (CC BY 4.0) &middot;
-        <a href="https://openrouteservice.org/">Routing by openrouteservice</a> &middot;
-        Map library <a href="https://leafletjs.com/">Leaflet</a>.
-      </p>
-      <p>AI explains decisions; allocation, routing, hazard checks and approval limits are computed by deterministic, tested code. Every decision is recorded in the audit trail.</p>
-    </div>
-  </footer>
+<footer class="site-footer"><div class="wrap">
+<p>Map, weather and routing credits are shown under the map. Map library: <a href="https://leafletjs.com/">Leaflet</a>. Map data ODbL; weather data CC BY 4.0.</p>
+<p>AI explains decisions; allocation, routing, hazard checks and approval limits are computed by deterministic, tested code. Every decision is recorded in the audit trail.</p>
+</div></footer>
 </body>
 </html>

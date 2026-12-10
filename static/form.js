@@ -39,8 +39,11 @@ export function initForm({ announce, log, onDispatched, region }) {
   const COUNT_STEPS = [50, 10, 0]; // screen readers hear the counter only at these points
   let countStep = null;
 
-  /** Remove one field's error state (and its summary entry). */
+  /** Remove one field's error state (and its summary entry). Grouped errors clear together. */
   function clearField(input) {
+    const group = input.dataset.errorGroup;
+    delete input.dataset.errorGroup;
+    if (group) for (const other of form.querySelectorAll(`[data-error-group="${group}"]`)) clearField(other);
     input.removeAttribute("aria-invalid");
     const errId = `${input.id}-error`;
     const ids = (input.getAttribute("aria-describedby") || "").split(" ").filter((x) => x && x !== errId);
@@ -50,7 +53,12 @@ export function initForm({ announce, log, onDispatched, region }) {
     err.hidden = true;
     err.replaceChildren();
     for (const li of list.querySelectorAll(`li[data-field="${input.id}"]`)) li.remove();
-    if (!list.children.length) summary.hidden = true;
+    if (!list.children.length) hideSummary();
+  }
+
+  function hideSummary() {
+    summary.hidden = true;
+    $("form-status-text").textContent = "";
   }
 
   form.addEventListener("input", (e) => {
@@ -69,16 +77,17 @@ export function initForm({ announce, log, onDispatched, region }) {
 
   function clearErrors() {
     for (const input of form.querySelectorAll("[aria-invalid]")) clearField(input);
-    summary.hidden = true;
     list.replaceChildren();
+    hideSummary();
   }
 
-  /** errors: [{id: inputId|null, message}] */
+  /** errors: [{id: inputId|null, message, group?}] */
   function showErrors(errors) {
     clearErrors();
-    for (const { id, message } of errors) {
+    for (const { id, message, group } of errors) {
       const input = id && $(id);
       const text = input ? `${labelOf(id)}: ${message}` : message;
+      if (input && group) input.dataset.errorGroup = group;
       if (input && !input.hasAttribute("aria-invalid")) {
         input.setAttribute("aria-invalid", "true");
         const errId = `${id}-error`;
@@ -104,8 +113,11 @@ export function initForm({ announce, log, onDispatched, region }) {
     $(a.getAttribute("href").slice(1))?.focus();
   });
 
+  /** null = blank; NaN = text the browser could not parse (validity.badInput), never "blank". */
   function readNumber(id) {
-    const raw = $(id).value.trim();
+    const input = $(id);
+    if (input.validity.badInput) return Number.NaN;
+    const raw = input.value.trim();
     return raw === "" ? null : Number(raw);
   }
 
@@ -125,7 +137,7 @@ export function initForm({ announce, log, onDispatched, region }) {
       const [[minLat, minLng], [maxLat, maxLng]] = region;
       if (lat < minLat || lat > maxLat || lng < minLng || lng > maxLng) {
         const message = `outside the operating region (latitude ${minLat} to ${maxLat}, longitude ${minLng} to ${maxLng})`;
-        errors.push({ id: "f-lat", message }, { id: "f-lng", message });
+        errors.push({ id: "f-lat", message, group: "location" }, { id: "f-lng", message, group: "location" });
       }
     }
     const items = {};
@@ -134,7 +146,7 @@ export function initForm({ announce, log, onDispatched, region }) {
       const n = readNumber(id);
       if (n === null || n === 0) continue;
       if (!Number.isInteger(n) || n < 0 || n > MAX_UNITS) {
-        errors.push({ id, message: `enter a whole number from 0 to ${MAX_UNITS.toLocaleString()}` });
+        errors.push({ id, message: `enter a whole number (0 to ${MAX_UNITS.toLocaleString()})` });
       } else {
         items[code] = n;
       }
@@ -171,7 +183,8 @@ export function initForm({ announce, log, onDispatched, region }) {
     busy = true;
     const btn = $("submit-btn");
     btn.setAttribute("aria-disabled", "true"); // stays focusable (disabled would drop focus)
-    announce("Submitting request…");
+    $("form-status-text").textContent = "Submitting\u2026"; // visible busy state under the button
+    announce("Submitting request\u2026");
     idemKey ||= newIdempotencyKey();
     const res = await api("/api/requests", {
       method: "POST",
@@ -181,6 +194,7 @@ export function initForm({ announce, log, onDispatched, region }) {
     if (res.status !== 0) idemKey = null; // got an answer (incl. idempotency_conflict): next try is new
     busy = false;
     btn.removeAttribute("aria-disabled");
+    $("form-status-text").textContent = "";
 
     if (res.ok && res.data) {
       await onDispatched(res.data);
@@ -191,7 +205,10 @@ export function initForm({ announce, log, onDispatched, region }) {
         res.data.detail.flatMap((d) => {
           const ids = fieldIds(d.field);
           const message = String(d.message || "invalid");
-          return ids.length ? ids.map((id) => ({ id, message })) : [{ id: null, message: `${d.field}: ${message}` }];
+          const group = ids.length > 1 ? "location" : undefined;
+          return ids.length
+            ? ids.map((id) => ({ id, message, group }))
+            : [{ id: null, message: `${d.field}: ${message}` }];
         }),
       );
     } else {
@@ -201,11 +218,16 @@ export function initForm({ announce, log, onDispatched, region }) {
   });
 
   return {
-    /** Fill the location from a map click. */
+    /** A map click always sets BOTH fields (explicit user action) and says what it replaced. */
     setLocation({ lat, lng }) {
-      $("f-lat").value = lat.toFixed(4);
-      $("f-lng").value = lng.toFixed(4);
-      announce(`Location set from map: ${lat.toFixed(4)}, ${lng.toFixed(4)}.`);
+      const latIn = $("f-lat");
+      const lngIn = $("f-lng");
+      const old = latIn.value && lngIn.value ? ` (replaced ${latIn.value}, ${lngIn.value})` : "";
+      latIn.value = lat.toFixed(4);
+      lngIn.value = lng.toFixed(4);
+      for (const input of [latIn, lngIn]) if (input.getAttribute("aria-invalid")) clearField(input);
+      idemKey = null;
+      announce(`Location set from map: ${latIn.value}, ${lngIn.value}${old}.`);
     },
   };
 }

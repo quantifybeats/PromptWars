@@ -1,6 +1,4 @@
-// Data tables: the non-visual (and no-JS-map) equivalent of everything on the map.
-// Rows are keyed by ID and only changed rows are replaced, so focus normally stays put; if the
-// focused control disappears, focus falls back to its row header, then to the table region.
+// Data tables: the text equivalent of everything on the map. Keyed row updates keep focus.
 import { badge, el, fmtDateTime, fmtItems, fmtLatLng, fmtTime, ringCentre } from "./dom.js";
 
 const ORDER_RANK = { PENDING_HUMAN_APPROVAL: 0, DISPATCHED: 1, DELIVERED: 2, REJECTED: 3 };
@@ -9,7 +7,7 @@ const EMPTY = "\u0000empty";
 
 /**
  * Keyed update of a table body: unchanged rows are kept (same DOM nodes), changed rows replaced,
- * stale rows removed. Focus is preserved, or moved to the row header / table region if its
+ * stale rows removed. Focus is preserved, or moved to the row header / table if its
  * control was removed (never dropped to <body>).
  */
 function fill(tableId, data, cols, emptyText, rowFn, keyFn = (x) => x.id) {
@@ -46,9 +44,29 @@ function fill(tableId, data, cols, emptyText, rowFn, keyFn = (x) => x.id) {
   const target =
     (activeFocusKey && tbody.querySelector(`[data-focus-key="${CSS.escape(activeFocusKey)}"]`)) ||
     (activeRow && tbody.querySelector(`tr[data-key="${CSS.escape(activeRow)}"] th[tabindex]`)) ||
-    tbody.closest(".table-wrap");
+    tbody.closest("table"); // tables carry tabindex="-1"
   target?.focus();
 }
+
+/**
+ * A table wrapper is a focusable, named scroll region only while its table overflows
+ * (keyboard users can then scroll it); otherwise it is a plain div with no extra tab stop.
+ */
+function syncScrollRegion(wrap) {
+  const overflows = wrap.scrollWidth > wrap.clientWidth + 1;
+  if (overflows) {
+    wrap.setAttribute("role", "region");
+    wrap.setAttribute("tabindex", "0");
+    wrap.setAttribute("aria-labelledby", wrap.querySelector("caption").id);
+  } else if (document.activeElement !== wrap) {
+    for (const attr of ["role", "tabindex", "aria-labelledby"]) wrap.removeAttribute(attr);
+  }
+}
+
+const resizeWatch = new ResizeObserver((entries) => {
+  for (const entry of entries) syncScrollRegion(entry.target);
+});
+for (const wrap of document.querySelectorAll(".table-wrap")) resizeWatch.observe(wrap);
 
 function routeText(r) {
   if (!r) return "No safe route yet";
@@ -148,6 +166,7 @@ export function renderTables(state) {
   );
 
   fill("audit-table", state.audit, 8, "No decisions recorded yet.", auditRow, (a) => a.seq);
+  for (const wrap of document.querySelectorAll(".table-wrap")) syncScrollRegion(wrap); // content may widen
 }
 
 function auditRow(a) {

@@ -196,12 +196,22 @@ def test_page_degrades_to_tables_without_leaflet(ui: Page) -> None:
         expect(ui.locator(f"#{table}-table caption")).to_be_visible()
 
 
+SCROLL_REGIONS_MATCH_OVERFLOW = """() => [...document.querySelectorAll('.table-wrap')].every(w =>
+    (w.scrollWidth > w.clientWidth + 1) === (w.getAttribute('tabindex') === '0' && w.role === 'region'))"""
+
+
 def test_reflows_at_320_css_pixels(ui: Page) -> None:
+    assert ui.evaluate(SCROLL_REGIONS_MATCH_OVERFLOW)  # wide: no needless tab stops
     ui.set_viewport_size({"width": 320, "height": 800})
     assert ui.evaluate("document.documentElement.scrollWidth") <= 320
+    ui.wait_for_function(SCROLL_REGIONS_MATCH_OVERFLOW)  # narrow: overflowing tables become regions
+    assert ui.locator(".table-wrap[role=region]").count() > 0
+    assert_no_blocking_violations(ui)
 
 
-def test_client_validation_errors_are_linked_to_fields(ui: Page) -> None:
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_client_validation_errors_are_linked_to_fields(ui: Page, scheme: Literal["light", "dark"]) -> None:
+    ui.emulate_media(color_scheme=scheme)
     tab_until(ui, "el => el.id === 'submit-btn'")
     ui.keyboard.press("Enter")
     expect(ui.locator("#error-summary")).to_be_focused()
@@ -240,3 +250,24 @@ def test_keyboard_only_request_and_approval(ui: Page) -> None:
     expect(live).to_contain_text(f"Order {order_id} approved", timeout=UI_TIMEOUT_MS)
     expect(ui.locator(f'#orders-table th[data-order-id="{order_id}"]')).to_be_focused()
     assert_no_blocking_violations(ui)
+
+
+def test_unparseable_number_is_an_error_not_blank(ui: Page) -> None:
+    tab_until(ui, "el => el.id === 'f-item-WATER'")
+    ui.keyboard.type("1e")  # Chromium keeps the text but reports validity.badInput
+    assert ui.evaluate("document.activeElement.validity.badInput")
+    ui.keyboard.press("Enter")
+    expect(ui.locator("#f-item-WATER")).to_have_attribute("aria-invalid", "true")
+    expect(ui.locator("#f-item-WATER-error")).to_contain_text("whole number")
+
+
+def test_pause_toggle_exposes_state_and_shows_it(ui: Page) -> None:
+    pause = ui.get_by_role("button", name="Pause live updates", exact=True)
+    tab_until(ui, "el => el.id === 'pause-btn'")
+    ui.keyboard.press("Enter")
+    expect(pause).to_have_attribute("aria-pressed", "true")
+    expect(ui.locator("#last-updated")).to_contain_text("Live updates paused")
+    assert "paused" in ui.evaluate("getComputedStyle(document.activeElement, '::after').content")
+    ui.keyboard.press("Enter")
+    expect(pause).to_have_attribute("aria-pressed", "false")
+    expect(ui.locator("#last-updated")).to_contain_text("Live updates on")

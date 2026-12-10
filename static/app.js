@@ -17,8 +17,9 @@ let paused = false;
 let pollTimer = null;
 let pollDelay = POLL_MS; // doubled on 429 (cap 60 s), reset on success
 let online = true; // last poll succeeded (announce only the transitions)
+let alertHazards = null; // hazard IDs behind the visible alert (null = no alert shown)
 
-// --- Announcements --------------------------------------------------------------------------
+// --- Announcements
 
 /** Add a line to the visible (non-live) activity log. */
 function log(text) {
@@ -28,14 +29,9 @@ function log(text) {
   while (list.children.length > LOG_LIMIT) list.lastElementChild.remove();
 }
 
-/** Set a live region's text; cleared first so a repeated message is announced again. */
+/** Set live text in place (no flicker); an identical repeat gets a zero-width space to re-announce. */
 function speak(region, text) {
-  region.textContent = "";
-  if (text) {
-    setTimeout(() => {
-      region.textContent = text;
-    }, 100);
-  }
+  region.textContent = text && region.textContent === text ? `${text}\u200B` : text;
 }
 
 /** Polite live region: short summaries of dispatches, approvals and background changes. */
@@ -44,13 +40,23 @@ function announce(text) {
   log(text);
 }
 
-/** Assertive alert: ONLY new hazards / holds affecting active routes. Cleared on the next quiet poll. */
-function alertHazard(text) {
+/** Assertive alert: ONLY new hazards / holds affecting active routes. It stays until dismissed
+ * or until every hazard it names has gone. */
+function alertHazard(text, hazardIds = []) {
   speak($("hazard-alert"), text);
+  $("hazard-dismiss").hidden = !text;
+  alertHazards = text ? new Set(hazardIds) : null;
   if (text) log(text);
 }
 
-// --- State diffing: what is new since the last snapshot? ---------------------------------------
+function dismissAlert() {
+  const hadFocus = document.activeElement === $("hazard-dismiss");
+  alertHazard("");
+  if (hadFocus) document.querySelector("main").focus(); // never strand focus on a hidden button
+}
+$("hazard-dismiss").addEventListener("click", dismissAlert);
+
+// --- State diffing: what is new since the last snapshot?
 
 function activeRoutes(s) {
   const byRoute = new Map(s.orders.filter((o) => o.route).map((o) => [o.route.id, o]));
@@ -65,6 +71,7 @@ const count = (v) => (Array.isArray(v) ? v.length : Number(v) || 0);
 function describeChanges(prev, next, tick, ownOrders) {
   const polite = [];
   const urgent = [];
+  const hazardIds = [];
   const before = new Map(prev.orders.map((o) => [o.id, o.status]));
   const heldIds = [];
   for (const o of next.orders) {
@@ -79,6 +86,7 @@ function describeChanges(prev, next, tick, ownOrders) {
   for (const h of next.hazards.filter((x) => !knownHazards.has(x.id))) {
     const hit = routes.filter((r) => r.path.some((p) => pointInRing(p, h.ring)));
     if (hit.length) {
+      hazardIds.push(h.id);
       const names = hit.map((r) => r.vehicle.name).join(", ");
       urgent.push(`${statusText(h.severity)} hazard ${h.id} (${h.reason}) crosses the route of ${names}.`);
     } else {
@@ -89,10 +97,10 @@ function describeChanges(prev, next, tick, ownOrders) {
   const rerouted = count(tick?.rerouted);
   const held = count(tick?.held);
   if (rerouted || held) urgent.push(`${rerouted} truck(s) re-routed and ${held} held because of hazards.`);
-  return { polite, urgent };
+  return { polite, urgent, hazardIds };
 }
 
-// --- Rendering ---------------------------------------------------------------------------------
+// --- Rendering
 
 let map = null;
 
@@ -104,21 +112,22 @@ function renderReviewLink(s) {
   link.textContent = `Review ${n} order${n === 1 ? "" : "s"} awaiting approval`;
 }
 
+let updatedAt = "";
+function renderStamp() {
+  $("last-updated").textContent = `${updatedAt}${paused ? " Live updates paused." : " Live updates on."}`;
+}
+
 function render(s) {
   renderTables(s);
   map?.render(s);
   renderReviewLink(s);
-  $("last-updated").textContent = `Last updated ${fmtTime(new Date().toISOString())}${
-    s.now ? `, scenario time ${fmtTime(s.now)}` : ""
-  }.${paused ? " Live updates paused." : ""}`;
+  updatedAt = `Last updated ${fmtTime(new Date().toISOString())}${s.now ? `, scenario time ${fmtTime(s.now)}` : ""}.`;
+  renderStamp();
   document.querySelector("main").dataset.state = "loaded";
 }
 
-/**
- * Fetch /api/state, render, and announce what changed. ``lead`` is the summary of the user's own
- * action; background news is appended to it. Calls are queued so an action's refresh never
- * reuses a snapshot taken before the action.
- */
+/** Fetch state, render, announce `lead` (the user's action) + background news. Queued, so an
+ * action's refresh never reuses a snapshot taken before the action. */
 let queue = Promise.resolve();
 function refresh({ tick = null, lead = "", ownOrders = new Set() } = {}) {
   queue = queue
@@ -135,12 +144,13 @@ function refresh({ tick = null, lead = "", ownOrders = new Set() } = {}) {
       const recovered = online ? "" : "Live updates restored.";
       online = true;
       const next = res.data;
-      const { polite, urgent } = state
+      const { polite, urgent, hazardIds } = state
         ? describeChanges(state, next, tick, ownOrders)
-        : { polite: [], urgent: [] };
+        : { polite: [], urgent: [], hazardIds: [] };
       state = next;
       render(next);
-      alertHazard(urgent.length ? `Hazard alert: ${urgent.join(" ")}` : ""); // quiet poll clears it
+      if (urgent.length) alertHazard(`Hazard alert: ${urgent.join(" ")}`, hazardIds);
+      else if (alertHazards?.size && !next.hazards.some((h) => alertHazards.has(h.id))) dismissAlert();
       const text = [lead, recovered, ...polite].filter(Boolean).join(" ");
       if (text) announce(text);
     })
@@ -148,7 +158,7 @@ function refresh({ tick = null, lead = "", ownOrders = new Set() } = {}) {
   return queue;
 }
 
-// --- Polling: modest interval, only while the tab is visible and not paused --------------------
+// --- Polling: modest interval, only while the tab is visible and not paused
 
 function schedule() {
   clearTimeout(pollTimer);
@@ -168,7 +178,8 @@ document.addEventListener("visibilitychange", () => {
 // Fixed label; the toggle state is carried by aria-pressed (and the "Last updated" line).
 $("pause-btn").addEventListener("click", (e) => {
   paused = !paused;
-  e.currentTarget.setAttribute("aria-pressed", String(paused));
+  e.currentTarget.setAttribute("aria-pressed", String(paused)); // CSS shows a visible "paused" marker
+  renderStamp();
   if (paused) {
     clearTimeout(pollTimer);
     announce("Live updates paused.");
@@ -187,7 +198,7 @@ function focusOrderRow(id) {
   document.querySelector(`#orders-table th[data-order-id="${CSS.escape(id)}"]`)?.focus();
 }
 
-// --- Human approval -----------------------------------------------------------------------------
+// --- Human approval
 
 $("orders-table").addEventListener("click", async (e) => {
   const btn = e.target.closest("button[data-action]");
@@ -198,12 +209,15 @@ $("orders-table").addEventListener("click", async (e) => {
   // While in flight, both decisions for this order are unavailable (and the cell is busy).
   for (const b of rowButtons) b.setAttribute("aria-disabled", "true");
   cell.setAttribute("aria-busy", "true");
+  const working = el("span", { className: "busy" }, "Working\u2026"); // visible busy state
+  cell.append(working);
   const res = await api(`/api/orders/${encodeURIComponent(id)}/${action}`, {
     method: "POST",
     headers: operatorHeaders(),
   });
   for (const b of rowButtons) b.removeAttribute("aria-disabled");
   cell.removeAttribute("aria-busy");
+  working.remove();
   const lead = res.ok
     ? `Order ${id} ${action === "approve" ? "approved and dispatched" : "rejected"}.`
     : `Order ${id} not ${action === "approve" ? "approved" : "rejected"}. ${errorMessage(res)}`;
@@ -221,7 +235,7 @@ $("review-link").addEventListener("click", (e) => {
   focusOrderRow(first.id);
 });
 
-// --- Simulation -----------------------------------------------------------------------------------
+// --- Simulation
 
 $("tick-btn")?.addEventListener("click", async (e) => {
   const btn = e.currentTarget;
@@ -241,7 +255,7 @@ $("tick-btn")?.addEventListener("click", async (e) => {
   });
 });
 
-// --- Boot ---------------------------------------------------------------------------------------
+// --- Boot
 
 const form = initForm({
   announce,
@@ -254,8 +268,7 @@ const form = initForm({
     const summary = `Request ${result.request?.id ?? ""} planned: ${orders.length} order${
       orders.length === 1 ? "" : "s"
     }, ${pending} awaiting approval.${shortages.length ? ` Short of ${shortages.join(", ")}.` : ""}`;
-    // The rationale may echo user text via the LLM: visible text only (textContent), labelled,
-    // kept apart from the deterministic orders table that operators decide from; not announced.
+    // Rationale may echo user text via the LLM: textContent only, labelled, apart from the table.
     $("rationale-source").textContent =
       result.rationale_source === "llm" ? "AI-generated summary" : "Automatic summary";
     $("rationale-text").textContent = result.rationale || "";

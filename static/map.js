@@ -1,5 +1,4 @@
-// Leaflet map (optional enhancement). Every layer here is also listed in a data table,
-// so if Leaflet fails to load (offline, CDN blocked) the page keeps working without it.
+// Leaflet map (optional): every layer is also in a data table, so the page works without it.
 import { el, statusText } from "./dom.js";
 
 // Severity is encoded by outline pattern + width (and a text label), not by colour alone.
@@ -46,10 +45,14 @@ export function createMap(cfg, onPick) {
     .addAttribution('<a href="https://www.openstreetmap.org/copyright">&copy; OpenStreetMap contributors</a>')
     .addTo(map);
   L.tileLayer(cfg.tileUrl, { maxZoom: 18, minZoom: 5 }).addTo(map);
+  // Drawn layers duplicate the data tables, so hide them from assistive tech (no double reading).
+  // Controls (zoom, attribution) live in a separate container and stay reachable.
+  for (const pane of ["tilePane", "overlayPane", "shadowPane", "markerPane", "tooltipPane", "popupPane"]) {
+    map.getPane(pane)?.setAttribute("aria-hidden", "true");
+  }
   map.fitBounds(cfg.regionBounds, { animate: false });
 
-  // Follow a live change of the motion preference. Leaflet fixes zoom animation at creation, but
-  // the reduced-motion CSS also zeroes its transitions, so the map stops animating either way.
+  // Follow live preference changes (zoom animation is fixed at creation; CSS removes transitions).
   reducedMotion.addEventListener("change", (e) => {
     const animate = !e.matches;
     Object.assign(map.options, {
