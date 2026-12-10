@@ -1,0 +1,67 @@
+[project]
+name = "reliefswarm"
+version = "0.1.0"
+description = "Autonomous emergency response & supply-chain logistics swarm (Google ADK + Gemini + OR-Tools)"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "fastapi>=0.166.0",
+    "google-adk>=2.16.0",
+    "google-cloud-firestore>=2.34.2",
+    "google-genai>=3.9.0",
+    "httpx>=0.29.0",
+    "jinja2>=3.1.6",
+    "numpy>=2.5.5",
+    "ortools>=9.15.6755",
+    "pydantic>=2",
+    "pydantic-settings>=2.16.4",
+    "shapely>=2.2.0",
+    "uvicorn[standard]>=0.56.0",
+]
+
+[dependency-groups]
+dev = [
+    "axe-playwright-python>=0.1.10",
+    "mypy>=2.4.1",
+    "playwright>=1.65.3",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+extend-exclude = [".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "ASYNC", "PT", "N", "C4", "PL", "TRY"]
+ignore = ["PLR0913", "PLR2004", "TRY003", "PLR0912", "PLR0915", "PLR0911"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "PLR2004", "S311"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["ortools.*", "shapely.*", "google.cloud.*", "axe_playwright_python.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = ["a11y: needs a real browser (Playwright); run in CI job 'a11y'"]
+addopts = "-m 'not a11y' --strict-markers"
+filterwarnings = ["ignore::DeprecationWarning:google.*", "ignore::UserWarning:google.adk.*"]
+
+[tool.coverage.run]
+source = ["app"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
