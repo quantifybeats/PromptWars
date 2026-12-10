@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     gemini_host: str = "generativelanguage.googleapis.com"
     map_tile_url: str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
     leaflet_cdn_base: str = "https://unpkg.com/leaflet@1.9.4/dist"
+    leaflet_js_sri: str = "sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    leaflet_css_sri: str = "sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
     http_timeout_seconds: Annotated[float, Field(gt=0, le=30)] = 10.0
     http_max_retries: Annotated[int, Field(ge=0, le=5)] = 3
 
@@ -89,6 +91,9 @@ class Settings(BaseSettings):
     rate_limit_per_minute: Annotated[int, Field(ge=1)] = 30
     rate_limit_burst: Annotated[int, Field(ge=1)] = 10
     enable_hsts: bool = False
+    trust_proxy_headers: bool = False
+    """Use the right-most X-Forwarded-For hop (appended by Cloud Run's front end) as client IP."""
+    log_level: str = "INFO"
 
     @model_validator(mode="before")
     @classmethod
