@@ -59,6 +59,7 @@
         </div>
 
         <form id="request-form" novalidate>
+          <p class="hint">All fields are required unless marked optional.</p>
           <fieldset>
             <legend>Delivery location</legend>
             <p class="hint" id="loc-hint">Decimal degrees. Operating region: latitude {{ region_bounds[0][0] }} to {{ region_bounds[1][0] }}, longitude {{ region_bounds[0][1] }} to {{ region_bounds[1][1] }}. You can also select a point on the map.</p>
@@ -118,6 +119,11 @@
           </div>
 
           <button type="submit" class="btn btn--primary" id="submit-btn">Submit request</button>
+          {#- Visible outcome of the last submission (the polite region announces the same summary). -#}
+          <p class="form-status" id="form-status">
+            <span id="form-status-text"></span>
+            <a href="#orders-caption" id="review-link" hidden></a>
+          </p>
         </form>
       </section>
 
@@ -132,7 +138,7 @@
         {% if operator_token_required %}
         <div class="field">
           <label for="f-token">Operator token (needed to approve or reject)</label>
-          <input id="f-token" type="password" autocomplete="current-password" spellcheck="false">
+          <input id="f-token" type="password" autocomplete="off" spellcheck="false">
         </div>
         {% endif %}
         <p class="hint" id="last-updated">Loading current state&hellip;</p>
@@ -149,8 +155,8 @@
 
     <section class="panel" aria-labelledby="map-heading">
       <h2 id="map-heading">Map</h2>
-      <a class="skip-map" href="#data-heading">Skip past the map to the data tables</a>
-      <p class="hint" id="map-help">Keyboard: focus the map, then use the arrow keys to pan and the plus and minus keys to zoom. Press Tab to leave the map. Every item on the map is also listed in the tables below.</p>
+      <a class="skip-map map-only" href="#data-heading">Skip past the map to the data tables</a>
+      <p class="hint map-only" id="map-help">Keyboard: focus the map, then use the arrow keys to pan and the plus and minus keys to zoom. Press Tab to leave the map. Every item on the map is also listed in the tables below.</p>
       <div id="map" class="map" role="region" aria-label="Map of hazards, depots, vehicles and active routes" aria-describedby="map-help"></div>
       <p id="map-fallback" class="notice" hidden>The interactive map could not be loaded. All map information is available in the tables below.</p>
       <p class="attribution">
@@ -158,8 +164,8 @@
         <a href="https://open-meteo.com/">Weather data by Open-Meteo.com</a> &middot;
         <a href="https://openrouteservice.org/">Routing by openrouteservice</a>
       </p>
-      <h3 id="legend-heading">Map legend</h3>
-      <ul class="legend">
+      <h3 id="legend-heading" class="map-only">Map legend</h3>
+      <ul class="legend map-only">
         <li><svg class="swatch" aria-hidden="true" width="44" height="14"><line x1="2" y1="7" x2="42" y2="7" stroke="#8a5a00" stroke-width="3" stroke-dasharray="2 5" stroke-linecap="round"/></svg> Moderate hazard: dotted outline</li>
         <li><svg class="swatch" aria-hidden="true" width="44" height="14"><line x1="2" y1="7" x2="42" y2="7" stroke="#c5221f" stroke-width="3" stroke-dasharray="10 5"/></svg> Severe hazard: dashed outline</li>
         <li><svg class="swatch" aria-hidden="true" width="44" height="14"><line x1="2" y1="7" x2="42" y2="7" stroke="#6a1b9a" stroke-width="5" stroke-dasharray="14 4 3 4"/></svg> Extreme hazard: thick dash-dot outline</li>

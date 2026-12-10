@@ -1,23 +1,53 @@
 // Data tables: the non-visual (and no-JS-map) equivalent of everything on the map.
-// Each table is rebuilt only when its data changed, and keyboard focus is restored.
+// Rows are keyed by ID and only changed rows are replaced, so focus normally stays put; if the
+// focused control disappears, focus falls back to its row header, then to the table region.
 import { badge, el, fmtDateTime, fmtItems, fmtLatLng, fmtTime, ringCentre } from "./dom.js";
 
 const ORDER_RANK = { PENDING_HUMAN_APPROVAL: 0, DISPATCHED: 1, DELIVERED: 2, REJECTED: 3 };
-const lastRendered = new Map();
+const rowCache = new Map(); // tableId -> Map(rowKey -> {sig, tr})
+const EMPTY = "\u0000empty";
 
-function emptyRow(cols, text) {
-  return el("tr", {}, el("td", { colspan: cols }, text));
-}
-
-/** Replace tbody rows if the data changed, keeping focus on the "same" control. */
-function fill(tableId, data, cols, emptyText, rowFn) {
-  const key = JSON.stringify(data);
-  if (lastRendered.get(tableId) === key) return;
-  lastRendered.set(tableId, key);
+/**
+ * Keyed update of a table body: unchanged rows are kept (same DOM nodes), changed rows replaced,
+ * stale rows removed. Focus is preserved, or moved to the row header / table region if its
+ * control was removed (never dropped to <body>).
+ */
+function fill(tableId, data, cols, emptyText, rowFn, keyFn = (x) => x.id) {
   const tbody = document.querySelector(`#${tableId} tbody`);
-  const focusKey = tbody.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
-  tbody.replaceChildren(...(data.length ? data.map(rowFn) : [emptyRow(cols, emptyText)]));
-  if (focusKey) tbody.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus();
+  const cache = rowCache.get(tableId) || new Map();
+  const active = tbody.contains(document.activeElement) ? document.activeElement : null;
+  const activeRow = active?.closest("tr")?.dataset.key;
+  const activeFocusKey = active?.dataset.focusKey;
+
+  const next = new Map();
+  const rows = data.length ? data : [EMPTY];
+  for (const item of rows) {
+    const key = item === EMPTY ? EMPTY : String(keyFn(item));
+    const sig = item === EMPTY ? emptyText : JSON.stringify(item);
+    const old = cache.get(key);
+    let tr = old && old.sig === sig ? old.tr : null;
+    tr ||= item === EMPTY ? el("tr", {}, el("td", { colspan: cols }, emptyText)) : rowFn(item);
+    tr.dataset.key = key;
+    next.set(key, { sig, tr });
+  }
+  for (const [key, { tr }] of cache) if (next.get(key)?.tr !== tr) tr.remove(); // stale or replaced
+  let cursor = tbody.firstElementChild;
+  for (const { tr } of next.values()) {
+    if (tr === cursor) cursor = cursor.nextElementSibling;
+    else tbody.insertBefore(tr, cursor); // moves or inserts only rows out of place
+  }
+  rowCache.set(tableId, next);
+
+  if (!active || document.activeElement === active) return;
+  if (active.isConnected) {
+    active.focus(); // a moved row loses focus in some browsers: put it back
+    return;
+  }
+  const target =
+    (activeFocusKey && tbody.querySelector(`[data-focus-key="${CSS.escape(activeFocusKey)}"]`)) ||
+    (activeRow && tbody.querySelector(`tr[data-key="${CSS.escape(activeRow)}"] th[tabindex]`)) ||
+    tbody.closest(".table-wrap");
+  target?.focus();
 }
 
 function routeText(r) {
@@ -73,7 +103,10 @@ function orderRow(o) {
 
 export function renderTables(state) {
   const orders = [...state.orders].sort(
-    (a, b) => (ORDER_RANK[a.status] ?? 9) - (ORDER_RANK[b.status] ?? 9) || b.updated_at.localeCompare(a.updated_at),
+    (a, b) =>
+      (ORDER_RANK[a.status] ?? 9) - (ORDER_RANK[b.status] ?? 9) ||
+      b.updated_at.localeCompare(a.updated_at) ||
+      a.id.localeCompare(b.id),
   );
   fill("orders-table", orders, 8, "No orders yet. Submit a request above.", orderRow);
 
@@ -114,18 +147,20 @@ export function renderTables(state) {
     ),
   );
 
-  fill("audit-table", state.audit, 8, "No decisions recorded yet.", (a) =>
-    el(
-      "tr",
-      {},
-      el("th", { scope: "row" }, String(a.seq)),
-      el("td", {}, el("time", { datetime: a.timestamp }, fmtTime(a.timestamp))),
-      el("td", {}, a.actor),
-      el("td", {}, a.action),
-      el("td", {}, a.entity_id),
-      el("td", {}, a.outcome),
-      el("td", {}, a.reason),
-      el("td", {}, el("code", {}, a.hash.slice(0, 10))),
-    ),
+  fill("audit-table", state.audit, 8, "No decisions recorded yet.", auditRow, (a) => a.seq);
+}
+
+function auditRow(a) {
+  return el(
+    "tr",
+    {},
+    el("th", { scope: "row" }, String(a.seq)),
+    el("td", {}, el("time", { datetime: a.timestamp }, fmtTime(a.timestamp))),
+    el("td", {}, a.actor),
+    el("td", {}, a.action),
+    el("td", {}, a.entity_id),
+    el("td", {}, a.outcome),
+    el("td", {}, a.reason),
+    el("td", {}, el("code", {}, a.hash.slice(0, 10))),
   );
 }

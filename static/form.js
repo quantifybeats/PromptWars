@@ -36,36 +36,41 @@ export function initForm({ announce, log, onDispatched, region }) {
   const countLive = $("notes-count-live");
   let busy = false;
   let idemKey = null; // reused only when a previous attempt got no response (safe retry)
-  let countTimer;
+  const COUNT_STEPS = [50, 10, 0]; // screen readers hear the counter only at these points
+  let countStep = null;
 
-  // Any edit makes it a new submission, so a stale key can never replay an old result.
-  form.addEventListener("input", () => {
-    idemKey = null;
+  /** Remove one field's error state (and its summary entry). */
+  function clearField(input) {
+    input.removeAttribute("aria-invalid");
+    const errId = `${input.id}-error`;
+    const ids = (input.getAttribute("aria-describedby") || "").split(" ").filter((x) => x && x !== errId);
+    if (ids.length) input.setAttribute("aria-describedby", ids.join(" "));
+    else input.removeAttribute("aria-describedby");
+    const err = $(errId);
+    err.hidden = true;
+    err.replaceChildren();
+    for (const li of list.querySelectorAll(`li[data-field="${input.id}"]`)) li.remove();
+    if (!list.children.length) summary.hidden = true;
+  }
+
+  form.addEventListener("input", (e) => {
+    idemKey = null; // any edit makes it a new submission: a stale key can never replay a result
+    if (e.target.getAttribute("aria-invalid") === "true") clearField(e.target);
   });
 
-  // Character counter: visible text updates live; screen readers get a debounced update.
+  // Character counter: visible text always; announced only when crossing 50, 10 and 0 left.
   notes.addEventListener("input", () => {
     const left = MAX_NOTES - notes.value.length;
     count.textContent = `${left} character${left === 1 ? "" : "s"} remaining`;
-    clearTimeout(countTimer);
-    countTimer = setTimeout(() => {
-      countLive.textContent = count.textContent;
-    }, 1200);
+    const step = COUNT_STEPS.filter((s) => left <= s).at(-1) ?? null;
+    if (step !== countStep && step !== null) countLive.textContent = count.textContent;
+    countStep = step;
   });
 
   function clearErrors() {
+    for (const input of form.querySelectorAll("[aria-invalid]")) clearField(input);
     summary.hidden = true;
     list.replaceChildren();
-    for (const input of form.querySelectorAll("[aria-invalid]")) {
-      input.removeAttribute("aria-invalid");
-      const errId = `${input.id}-error`;
-      const ids = (input.getAttribute("aria-describedby") || "").split(" ").filter((x) => x && x !== errId);
-      if (ids.length) input.setAttribute("aria-describedby", ids.join(" "));
-      else input.removeAttribute("aria-describedby");
-      const err = $(errId);
-      err.hidden = true;
-      err.replaceChildren();
-    }
   }
 
   /** errors: [{id: inputId|null, message}] */
@@ -84,8 +89,9 @@ export function initForm({ announce, log, onDispatched, region }) {
         input.setAttribute("aria-describedby", [errId, ...ids].join(" "));
       }
       const link = input ? el("a", { href: `#${id}` }, text) : el("span", {}, text);
-      list.append(el("li", {}, link));
+      list.append(el("li", { dataset: input ? { field: id } : {} }, link));
     }
+    $("form-status-text").textContent = "Request not sent. Correct the problems listed above.";
     summary.hidden = false;
     summary.focus();
   }

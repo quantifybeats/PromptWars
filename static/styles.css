@@ -44,6 +44,7 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; } /* class display rules must never un-hide */
 body { margin: 0; background: var(--bg); color: var(--text); }
 a { color: var(--link); text-underline-offset: 0.15em; }
 h1, h2, h3 { line-height: 1.25; margin: 0 0 0.5rem; }
@@ -56,7 +57,8 @@ h3 { font-size: 1.05rem; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 #map.leaflet-container:focus-visible, #map:focus { outline: 3px solid var(--focus); outline-offset: 2px; }
 main:focus, h2:focus, th:focus { outline: none; }
-main:focus-visible, h2:focus-visible, th:focus-visible { outline: 3px solid var(--focus); }
+main:focus-visible, h2:focus-visible { outline: 3px solid var(--focus); }
+th:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
 
 .visually-hidden {
   position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px;
@@ -73,6 +75,7 @@ main:focus-visible, h2:focus-visible, th:focus-visible { outline: 3px solid var(
 .site-header { background: var(--surface); border-bottom: 1px solid var(--border); padding: 1rem 0; }
 .header-row { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; align-items: center; justify-content: space-between; }
 .tagline { margin: 0; color: var(--muted); }
+.header-row .badge { white-space: normal; }
 .site-nav ul { list-style: none; display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; padding-top: 0.5rem; padding-bottom: 0.5rem; margin: 0; }
 .site-nav a { display: inline-block; padding: 0.25rem 0; min-height: 24px; }
 .site-footer { margin-top: 2rem; padding: 1rem 0; background: var(--surface); border-top: 1px solid var(--border); }
@@ -102,7 +105,7 @@ textarea { resize: vertical; }
 [aria-invalid="true"] { border-color: var(--danger-fg); border-width: 3px; }
 .hint { color: var(--muted); margin: 0 0 0.5rem; font-size: 0.95rem; }
 .field-error { color: var(--danger-fg); font-weight: 600; margin: 0; }
-.field-error::before { content: "\26A0  "; }
+.field-error::before { content: "\26A0  "; content: "\26A0  " / ""; } /* 2nd: decorative for AT */
 .error-summary {
   border: 3px solid var(--danger-fg); background: var(--danger-bg); color: var(--text);
   border-radius: var(--radius); padding: 0.75rem 1rem; margin-bottom: 1rem;
@@ -122,12 +125,12 @@ textarea { resize: vertical; }
 
 /* Live regions */
 .live-status { min-height: 1.5em; font-weight: 600; margin: 0 0 0.75rem; }
-.alert:empty { display: none; }
-.alert {
+.alert:not(:empty) {
   border: 3px solid var(--danger-fg); background: var(--danger-bg); color: var(--danger-fg);
   border-radius: var(--radius); padding: 0.75rem 1rem; margin-bottom: 1rem; font-weight: 600;
 }
-.alert::before { content: "\26A0  "; }
+.alert:not(:empty)::before { content: "\26A0  "; content: "\26A0  " / ""; }
+.form-status { margin: 0.75rem 0 0; font-weight: 600; display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; }
 .rationale { border-left: 4px solid var(--primary); padding-left: 0.75rem; margin-bottom: 1rem; }
 .log { margin: 0; padding-left: 1.25rem; }
 .log, .live-status, .alert, .rationale, .error-summary { overflow-wrap: anywhere; }

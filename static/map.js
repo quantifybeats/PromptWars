@@ -48,6 +48,18 @@ export function createMap(cfg, onPick) {
   L.tileLayer(cfg.tileUrl, { maxZoom: 18, minZoom: 5 }).addTo(map);
   map.fitBounds(cfg.regionBounds, { animate: false });
 
+  // Follow a live change of the motion preference. Leaflet fixes zoom animation at creation, but
+  // the reduced-motion CSS also zeroes its transitions, so the map stops animating either way.
+  reducedMotion.addEventListener("change", (e) => {
+    const animate = !e.matches;
+    Object.assign(map.options, {
+      zoomAnimation: animate,
+      fadeAnimation: animate,
+      markerZoomAnimation: animate,
+      inertia: animate,
+    });
+  });
+
   map.on("click", (e) => onPick({ lat: e.latlng.lat, lng: e.latlng.lng }));
   const layers = L.layerGroup().addTo(map);
 

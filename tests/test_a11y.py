@@ -11,10 +11,12 @@ its data tables.
 
 from __future__ import annotations
 
+import json
 import re
 import socket
 import threading
 import time
+import uuid
 from collections.abc import Iterator
 from typing import Literal
 from urllib.parse import urlsplit
@@ -117,6 +119,22 @@ def tab_until(page: Page, predicate: str, limit: int = 80) -> None:
     pytest.fail(f"keyboard focus never reached: {predicate}")
 
 
+def seed_pending_order(page: Page) -> str:
+    """Create an order awaiting approval through the API (auto-approve limit is 0 here)."""
+    res = page.request.post(
+        "/api/requests",
+        data={"location": {"lat": 20.33, "lng": 85.84}, "items": {"FOOD": 50}, "priority": "HIGH"},
+        headers={"Idempotency-Key": uuid.uuid4().hex},
+    )
+    assert res.ok, res.text()
+    return str(next(o["id"] for o in res.json()["orders"] if o["status"] == "PENDING_HUMAN_APPROVAL"))
+
+
+def reload_loaded(page: Page) -> None:
+    page.reload()
+    expect(page.locator("main")).to_have_attribute("data-state", "loaded", timeout=UI_TIMEOUT_MS)
+
+
 # --- tests -----------------------------------------------------------------------------------------
 
 
@@ -124,6 +142,28 @@ def tab_until(page: Page, predicate: str, limit: int = 80) -> None:
 def test_axe_has_no_serious_or_critical_violations(ui: Page, scheme: Literal["light", "dark"]) -> None:
     ui.emulate_media(color_scheme=scheme)
     assert_no_blocking_violations(ui)
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_axe_with_pending_orders_and_decision_buttons(ui: Page, scheme: Literal["light", "dark"]) -> None:
+    order_id = seed_pending_order(ui)
+    reload_loaded(ui)
+    expect(ui.get_by_role("button", name=f"Approve order {order_id}")).to_be_visible()
+    expect(ui.get_by_role("button", name=f"Reject order {order_id}")).to_be_visible()
+    expect(ui.locator("#review-link")).to_be_visible()
+    ui.emulate_media(color_scheme=scheme)
+    assert_no_blocking_violations(ui)
+
+
+def test_focus_moves_to_row_header_when_focused_button_disappears(ui: Page) -> None:
+    order_id = seed_pending_order(ui)
+    reload_loaded(ui)
+    tab_until(ui, f"el => el.getAttribute('aria-label') === 'Approve order {order_id}'")
+    # Another operator decides; then the page refreshes exactly as a poll would.
+    assert ui.request.post(f"/api/orders/{order_id}/approve").ok
+    ui.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(ui.locator(f'#orders-table th[data-order-id="{order_id}"]')).to_be_focused(timeout=UI_TIMEOUT_MS)
+    assert ui.evaluate("document.activeElement !== document.body")
 
 
 def test_landmarks_and_single_h1(ui: Page) -> None:
@@ -149,6 +189,8 @@ def test_skip_link_is_first_focusable_and_moves_focus(ui: Page) -> None:
 
 def test_page_degrades_to_tables_without_leaflet(ui: Page) -> None:
     expect(ui.locator("#map-fallback")).to_be_visible()
+    for map_only in ("#map", "#map-help", ".skip-map", ".legend"):
+        expect(ui.locator(map_only)).to_be_hidden()
     expect(ui.locator("#vehicles-table tbody tr").first).to_be_visible()
     for table in ("orders", "vehicles", "hazards", "depots"):
         expect(ui.locator(f"#{table}-table caption")).to_be_visible()
@@ -171,6 +213,9 @@ def test_client_validation_errors_are_linked_to_fields(ui: Page) -> None:
 
 
 def test_keyboard_only_request_and_approval(ui: Page) -> None:
+    before = ui.evaluate(
+        "[...document.querySelectorAll('#orders-table th[data-order-id]')].map(t => t.textContent)"
+    )
     tab_until(ui, "el => el.id === 'f-lat'")
     ui.keyboard.type("20.33")
     tab_until(ui, "el => el.id === 'f-lng'")
@@ -182,7 +227,12 @@ def test_keyboard_only_request_and_approval(ui: Page) -> None:
     live = ui.locator("#live-status")
     expect(live).to_contain_text("awaiting approval", timeout=UI_TIMEOUT_MS)
 
-    tab_until(ui, "el => (el.getAttribute('aria-label') || '').startsWith('Approve order ')")
+    # Keyboard only: Tab to the Approve button of an order created by THIS request.
+    tab_until(
+        ui,
+        f"el => (el.getAttribute('aria-label') || '').startsWith('Approve order ') "
+        f"&& !{json.dumps(before)}.includes(el.dataset.id)",
+    )
     label = ui.evaluate("document.activeElement.getAttribute('aria-label')")
     order_id = label.removeprefix("Approve order ")
     ui.keyboard.press("Enter")
